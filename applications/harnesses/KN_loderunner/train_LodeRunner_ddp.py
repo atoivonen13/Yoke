@@ -843,22 +843,27 @@ def main(args, rank, world_size, local_rank, device):
     # so at 300 ep each train object is drawn ~15 times vs ~37 on the 10000 set.
     # Not comparable to <= 222 (a fainter population); read 224 vs 223 for the
     # schedule, and 221 scored on the new test split as the before-retrain number.
+    # 222 RESULT: 0.7234 uniform (-0.118 vs 218), best epoch 960, val still falling.
+    # Study 225: = 222 run to 2000 epochs (TERMINAL_STEPS = 100000), 10000 set.
+    # Asks whether 1000 ep is converged or the schedule still pays. Read vs 222.
     EVENT_TOKENS = False
     EVENT_TOKEN_READOUT = 8
     EVENT_TOKEN_NO_SUMMARY = False
     VIT_RANDOM_INIT = False
     if studyIDX in (
         203, 204, 206, 207, 208, 209, 210, 211, 213, 215, 216, 217, 218, 219, 220,
-        222, 223, 224,
+        222, 223, 224, 225,
     ):
         EVENT_TOKENS = True
-    if studyIDX in (218, 219, 220, 222, 223, 224):
+    if studyIDX in (218, 219, 220, 222, 223, 224, 225):
         EVENT_TOKEN_NO_SUMMARY = True
-    if studyIDX in (204, 207, 209, 210, 211, 213, 215, 216, 218, 219, 222, 223, 224):
+    if studyIDX in (
+        204, 207, 209, 210, 211, 213, 215, 216, 218, 219, 222, 223, 224, 225
+    ):
         BACKBONE_FINETUNE_SCOPE = "full"
     if studyIDX == 206:
         total_epochs = 150
-    if studyIDX in (207, 209, 210, 213, 215, 216, 218, 222, 223, 224):
+    if studyIDX in (207, 209, 210, 213, 215, 216, 218, 222, 223, 224, 225):
         VIT_RANDOM_INIT = True
     if studyIDX == 210:
         BACKBONE_TAIL_LR_MULT = 1.0
@@ -868,9 +873,12 @@ def main(args, rank, world_size, local_rank, device):
     # anneal stretched to match (TERMINAL_STEPS = 25000). 207 -> 209 (100 -> 300
     # ep) gained 0.106; 216 asks whether the schedule is still the lever.
     if studyIDX in (
-        208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222, 223, 224
+        208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222, 223, 224,
+        225,
     ):
-        total_epochs = {216: 500, 222: 1000, 224: 1000}.get(studyIDX, 300)
+        total_epochs = {216: 500, 222: 1000, 224: 1000, 225: 2000}.get(
+            studyIDX, 300
+        )
         # Guard the CSV row: a stale TERMINAL_STEPS would silently cut the
         # anneal short (or leave it flat past the end).
         if terminal_steps != total_epochs * train_batches:
@@ -982,7 +990,7 @@ def main(args, rank, world_size, local_rank, device):
     # both originals ran before the w_z fix, so their redshift term was exactly
     # zero; with w_z now trained, pivot-direct ON would make the replicas a
     # different model. Off = the originals, and matches the 213 / 217 sweeps.
-    if studyIDX in (211, 212, 213, 216, 217, 218, 219, 220, 222, 223, 224):
+    if studyIDX in (211, 212, 213, 216, 217, 218, 219, 220, 222, 223, 224, 225):
         REDSHIFT_PIVOT_DIRECT = False
     if rank == 0:
         print(
