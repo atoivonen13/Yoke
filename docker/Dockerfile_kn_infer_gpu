@@ -1,0 +1,76 @@
+# KN 9-band forecaster (infer_9band.py), NVIDIA GPU build. Docker on a Mac
+# cannot reach a GPU (no CUDA, and Metal is not exposed to containers), so this
+# image is BUILT on the Mac for linux/amd64 and RUN on a Linux host with an
+# NVIDIA GPU and the NVIDIA container toolkit. Build from the repo root:
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile_kn_infer_gpu \
+#     . -t kn-infer:gpu
+#
+# Copy it to the GPU host (docker save kn-infer:gpu | gzip > kn-infer-gpu.tar.gz,
+# then docker load there), or push it to a registry, and run as the CPU image
+# plus --gpus all:
+#
+#   docker run --rm --gpus all -v "$PWD/model:/model:ro" -v "$DATA_DIR:/data:ro" \
+#     -v "$PWD/out:/out" kn-infer:gpu --study 221 \
+#     --ckpt /model/study221_inference.pth --data_glob "/data/lc_*.npz" \
+#     --n_curves 3 --horizon 10 --outdir /out
+#
+# The eval-style forecast (first 2 days -> 10 days, over the uniform truth):
+#
+#   docker run --rm --gpus all -v "$PWD/model:/model:ro" -v "$DATA_DIR:/data:ro" \
+#     -v "$UNIFORM_DIR:/uniform:ro" -v "$PWD/out:/out" \
+#     --entrypoint python kn-infer:gpu -u /opt/kn/forecast_early_9band.py \
+#     --ckpt /model/study221_inference.pth --realistic_glob "/data/lc_*.npz" \
+#     --uniform_glob "/uniform/lc_*.npz" --n_curves 3 --outdir /out
+#
+# Both scripts use the GPU when torch.cuda.is_available(), else the CPU, so
+# without --gpus the same image still runs (on CPU). On an HPC system without
+# Docker, convert it (e.g. ch-convert, or apptainer build kn.sif
+# docker-archive://kn-infer-gpu.tar).
+
+# Versions match the cluster training env (conda yoke311): Python 3.11.14,
+# torch 2.9.0+cu128, numpy 2.3.4. torchvision/torchaudio must be the releases
+# paired with torch, or pip upgrades torch to satisfy them. The CUDA wheel
+# bundles its own CUDA runtime, so the host needs only the NVIDIA driver.
+FROM python:3.11.14-slim
+
+ARG TORCH_VERSION=2.9.0
+ARG TORCHVISION_VERSION=0.24.0
+ARG TORCHAUDIO_VERSION=2.9.0
+ARG CUDA_TAG=cu128
+ARG NUMPY_VERSION=2.3.4
+
+# Pinned before `pip install .`, which would otherwise take the latest numpy.
+RUN pip install --no-cache-dir "numpy==${NUMPY_VERSION}"
+
+RUN pip install --no-cache-dir \
+    "torch==${TORCH_VERSION}" \
+    "torchvision==${TORCHVISION_VERSION}" \
+    "torchaudio==${TORCHAUDIO_VERSION}" \
+    --index-url "https://download.pytorch.org/whl/${CUDA_TAG}"
+
+WORKDIR /opt/yoke
+COPY pyproject.toml README.md LICENSE.txt ./
+COPY src ./src
+RUN pip install --no-cache-dir .
+
+# The publication style's font (Nimbus Roman), linked where pub_style.py looks.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-urw-base35 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/share/fonts/opentype/urw-base35 /usr/share/fonts/urw-base35
+
+# infer_9band.py, plus forecast_early_9band.py (the eval's first-days forecast
+# with the uniform truth), its eval/plot helpers and the style it renders in.
+COPY applications/harnesses/KN_loderunner/infer_9band.py \
+     applications/harnesses/KN_loderunner/forecast_early_9band.py \
+     applications/harnesses/KN_loderunner/eval_dense_latetime_9band.py \
+     applications/harnesses/KN_loderunner/plot_pred_diagnostics_9band.py \
+     applications/harnesses/KN_loderunner/pub_style.py \
+     publication.mplstyle \
+     /opt/kn/
+
+# No display in the container: render the forecast plots to files.
+ENV MPLBACKEND=Agg
+WORKDIR /out
+ENTRYPOINT ["python", "-u", "/opt/kn/infer_9band.py"]

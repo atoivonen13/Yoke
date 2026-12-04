@@ -1,0 +1,8 @@
+# Keep checkpoints, light-curve data and run outputs out of the build context;
+# the KN inference images mount them at run time instead.
+*.pth
+*.npz
+model/
+runs/
+preds/
+**/__pycache__/
