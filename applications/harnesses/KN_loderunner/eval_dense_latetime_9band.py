@@ -1172,6 +1172,53 @@ def _read_stems(path):
         return {line.strip() for line in fh if line.strip()}
 
 
+def check_not_train_objects(args: argparse.Namespace, train_data: dict) -> None:
+    """Refuse to score a split that holds the checkpoint's training objects.
+
+    Only applies when the eval reads the population the checkpoint was trained
+    on (same realistic directory): stems name the same objects there, and the
+    default lists (the 10000 sets' split) would mostly be train objects of a
+    model trained on another population's split. Scoring a checkpoint on a
+    different population is allowed and only noted.
+
+    Args:
+        args (argparse.Namespace): Needs ``realistic_glob``, ``test_filelist``
+            and ``calibrate_filelist``.
+        train_data (dict): ``model.train_data`` from ``load_9band_model``.
+    """
+    trained_glob = train_data.get("kn_realistic_glob")
+    train_name = train_data.get("train_filelist")
+    if not trained_glob or not train_name:
+        return  # predates the keys: trained on the 10000 sets' default split
+    if os.path.dirname(trained_glob) != os.path.dirname(args.realistic_glob):
+        print(f"NOTE: scoring on {os.path.dirname(args.realistic_glob)}, not the "
+              f"population the checkpoint was trained on "
+              f"({os.path.dirname(trained_glob)}).")
+        return
+    splits = [("--test_filelist", args.test_filelist),
+              ("--calibrate_filelist", args.calibrate_filelist)]
+    splits = [(flag, path) for flag, path in splits if path]
+    if not splits:
+        return
+    list_dir = os.path.dirname(splits[0][1]) or FILELIST_DIR
+    train_path = os.path.join(list_dir, os.path.basename(train_name))
+    if not os.path.exists(train_path):
+        print(f"NOTE: the checkpoint's train list {train_path} was not found; "
+              "cannot check the splits against it.")
+        return
+    train_stems = _read_stems(train_path)
+    for flag, path in splits:
+        overlap = _read_stems(path) & train_stems
+        if overlap:
+            stem = os.path.basename(train_name).removesuffix("_train.txt")
+            raise ValueError(
+                f"{len(overlap)} objects of {flag} {path} are TRAIN objects of "
+                f"this checkpoint ({train_path}). Pass its own split, e.g. "
+                f"--test_filelist {os.path.join(list_dir, stem + '_test.txt')} "
+                f"--calibrate_filelist {os.path.join(list_dir, stem + '_val.txt')}."
+            )
+
+
 def _split_stems(args, real_map, dense_map, split_stems):
     """Objects a split evaluates, in eval order.
 
@@ -1778,10 +1825,14 @@ def load_eval_inputs(args: argparse.Namespace, device: torch.device) -> dict:
             "set); the loaded checkpoint is fixed-count."
         )
 
-    # Data sets and stats follow the checkpoint's filter set unless given.
+    # Data sets and stats follow the checkpoint (the sets it was trained on, else
+    # its filter set's 10000 sets) unless given.
     for kind in ("realistic", "dense", "uniform"):
         if getattr(args, f"{kind}_glob") is None:
-            setattr(args, f"{kind}_glob", default_kn_glob(model.band_keys, kind))
+            setattr(args, f"{kind}_glob",
+                    model.train_data.get(f"kn_{kind}_glob")
+                    or default_kn_glob(model.band_keys, kind))
+    check_not_train_objects(args, model.train_data)
     if args.norm_stats_path is None:
         args.norm_stats_path = model.norm_stats_path
     print(f"Globs: realistic {args.realistic_glob}; dense {args.dense_glob}; "

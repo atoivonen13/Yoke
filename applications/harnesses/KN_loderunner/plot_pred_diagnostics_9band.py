@@ -416,6 +416,13 @@ def load_9band_model(ckpt_path, device, use_ema: bool = False):
         ckpt_path, ckpt.get("norm_stats_path"), band_keys
     )
     print("norm_stats_path:", model.norm_stats_path)
+    # The light-curve sets and split it was trained on (None in checkpoints
+    # that predate the keys, which all used the 10000 sets).
+    model.train_data = {
+        k: ckpt.get(k)
+        for k in ("kn_realistic_glob", "kn_dense_glob", "kn_uniform_glob",
+                  "train_filelist", "validation_filelist")
+    }
 
     model.eval()
 

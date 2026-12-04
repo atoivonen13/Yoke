@@ -93,13 +93,24 @@ KN_DATA_DIR = "/net/sescratch1/exempt/artimis/atoivonen/data/KN_lightcurves"
 KN_DATA_SET_PREFIX = {"ps1": "rubin_ztf", "lsst": "rubin_lsst_ztf"}
 
 
-def default_kn_glob(band_keys=NINE_BAND_KEYS, kind: str = "realistic") -> str:
+# The population every study through 222 used (4-85 Mpc, 10000 objects). Later
+# sets are named by their distance cap and size, e.g. "500Mpc_25000" (20-500 Mpc,
+# 25000 objects).
+KN_DEFAULT_DATASET = "10000"
+
+
+def default_kn_glob(
+    band_keys=NINE_BAND_KEYS, kind: str = "realistic",
+    dataset: str = KN_DEFAULT_DATASET,
+) -> str:
     """Cluster glob of one paired light-curve set for a band key set.
 
     Args:
         band_keys (tuple[str, ...]): Selects the PS1-era ``rubin_ztf_*`` or the
             ``rubin_lsst_ztf_*`` sets.
         kind (str): ``"realistic"``, ``"dense"`` or ``"uniform"``.
+        dataset (str): The population tag in the directory name (``"10000"``,
+            ``"500Mpc_25000"``).
 
     Returns:
         str: e.g. ``<KN_DATA_DIR>/rubin_lsst_ztf_dense_10000_dataset_same_seed/
@@ -109,18 +120,24 @@ def default_kn_glob(band_keys=NINE_BAND_KEYS, kind: str = "realistic") -> str:
         raise ValueError(f"Unknown light-curve set kind: {kind!r}")
     prefix = KN_DATA_SET_PREFIX[band_set_name(band_keys)]
     infix = "" if kind == "realistic" else f"_{kind}"
-    return f"{KN_DATA_DIR}/{prefix}{infix}_10000_dataset_same_seed/lc_*.npz"
+    return f"{KN_DATA_DIR}/{prefix}{infix}_{dataset}_dataset_same_seed/lc_*.npz"
 
 
-def default_norm_stats_path(band_keys) -> str:
+def default_norm_stats_path(band_keys, dataset: str = KN_DEFAULT_DATASET) -> str:
     """Train-only 9-band normalization cache name for a band key set.
 
     The PS1 name is the one every pre-LSST study used, so their checkpoints
-    and evals keep resolving to the same file.
+    and evals keep resolving to the same file. Populations other than the
+    default carry their tag, so a run directory or eval never reads another
+    population's stats under the same name.
     """
     if band_set_name(band_keys) == "ps1":
-        return "kilonova_9band_norm_stats_trainonly.npz"
-    return f"kilonova_9band_{band_set_name(band_keys)}_norm_stats_trainonly.npz"
+        name = "kilonova_9band"
+    else:
+        name = f"kilonova_9band_{band_set_name(band_keys)}"
+    if dataset != KN_DEFAULT_DATASET:
+        name += f"_{dataset}"
+    return f"{name}_norm_stats_trainonly.npz"
 
 
 def resolve_norm_stats_path(

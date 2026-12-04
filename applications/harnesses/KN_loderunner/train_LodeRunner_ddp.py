@@ -17,8 +17,11 @@ from yoke.models.vit.swin.bomberman import (
     ScalarTemporalConditionedLodeRunner_9band,
 )
 from yoke.datasets.kilonova_dataset import (
+    BAND_KEY_SETS,
+    KN_DEFAULT_DATASET,
     Kilonova_lc_scalar_context_DataSet_9band,
     band_set_name,
+    default_kn_glob,
     default_norm_stats_path,
     detect_band_keys,
     load_or_compute_band_normalization,
@@ -247,6 +250,27 @@ def main(args, rank, world_size, local_rank, device):
     # Resources
     Ngpus = args.Ngpus
     Knodes = args.Knodes
+
+    # Population. Studies 223 / 224 (and their --config_study replicas) train on
+    # the 20-500 Mpc, 25000-object sets with their own object split, made by
+    #   make_kn_object_lists.py --prefix kn_lsst_500Mpc_25000 (20000/2500/2500).
+    # Set by recipe so the input deck's globs and lists (the 10000 sets) are
+    # overridden; every other study keeps the CLI values.
+    KN_DATASET = "500Mpc_25000" if studyIDX in (223, 224) else KN_DEFAULT_DATASET
+    if KN_DATASET != KN_DEFAULT_DATASET:
+        lsst = BAND_KEY_SETS["lsst"]
+        args.kn_realistic_glob = default_kn_glob(lsst, "realistic", KN_DATASET)
+        args.kn_dense_glob = default_kn_glob(lsst, "dense", KN_DATASET)
+        args.kn_uniform_glob = default_kn_glob(lsst, "uniform", KN_DATASET)
+        args.train_filelist = f"kn_lsst_{KN_DATASET}_train.txt"
+        args.validation_filelist = f"kn_lsst_{KN_DATASET}_val.txt"
+    if rank == 0:
+        print(
+            f"Population {KN_DATASET}: realistic {args.kn_realistic_glob}; "
+            f"dense {args.kn_dense_glob}; uniform {args.kn_uniform_glob}; "
+            f"lists {args.train_filelist} / {args.validation_filelist}",
+            flush=True,
+        )
 
     # Data Paths. The KN train/val/test lists hold object stems (one per line);
     # the same stems select objects in both the realistic and dense directories,
@@ -814,22 +838,27 @@ def main(args, rank, world_size, local_rank, device):
     # Study 222: = 218 run to 1000 epochs with the anneal stretched to match
     # (TERMINAL_STEPS = 50000). 213 -> 216 (300 -> 500 ep) gained 0.024, inside
     # seed; 222 asks whether a much longer schedule still pays. Read vs 218/221.
+    # Studies 223 / 224: = 218 (300 ep) / 222 (1000 ep) on the 20-500 Mpc,
+    # 25000-object population (KN_DATASET above). An epoch is a fixed 50 batches,
+    # so at 300 ep each train object is drawn ~15 times vs ~37 on the 10000 set.
+    # Not comparable to <= 222 (a fainter population); read 224 vs 223 for the
+    # schedule, and 221 scored on the new test split as the before-retrain number.
     EVENT_TOKENS = False
     EVENT_TOKEN_READOUT = 8
     EVENT_TOKEN_NO_SUMMARY = False
     VIT_RANDOM_INIT = False
     if studyIDX in (
         203, 204, 206, 207, 208, 209, 210, 211, 213, 215, 216, 217, 218, 219, 220,
-        222,
+        222, 223, 224,
     ):
         EVENT_TOKENS = True
-    if studyIDX in (218, 219, 220, 222):
+    if studyIDX in (218, 219, 220, 222, 223, 224):
         EVENT_TOKEN_NO_SUMMARY = True
-    if studyIDX in (204, 207, 209, 210, 211, 213, 215, 216, 218, 219, 222):
+    if studyIDX in (204, 207, 209, 210, 211, 213, 215, 216, 218, 219, 222, 223, 224):
         BACKBONE_FINETUNE_SCOPE = "full"
     if studyIDX == 206:
         total_epochs = 150
-    if studyIDX in (207, 209, 210, 213, 215, 216, 218, 222):
+    if studyIDX in (207, 209, 210, 213, 215, 216, 218, 222, 223, 224):
         VIT_RANDOM_INIT = True
     if studyIDX == 210:
         BACKBONE_TAIL_LR_MULT = 1.0
@@ -839,9 +868,9 @@ def main(args, rank, world_size, local_rank, device):
     # anneal stretched to match (TERMINAL_STEPS = 25000). 207 -> 209 (100 -> 300
     # ep) gained 0.106; 216 asks whether the schedule is still the lever.
     if studyIDX in (
-        208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222
+        208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222, 223, 224
     ):
-        total_epochs = {216: 500, 222: 1000}.get(studyIDX, 300)
+        total_epochs = {216: 500, 222: 1000, 224: 1000}.get(studyIDX, 300)
         # Guard the CSV row: a stale TERMINAL_STEPS would silently cut the
         # anneal short (or leave it flat past the end).
         if terminal_steps != total_epochs * train_batches:
@@ -953,7 +982,7 @@ def main(args, rank, world_size, local_rank, device):
     # both originals ran before the w_z fix, so their redshift term was exactly
     # zero; with w_z now trained, pivot-direct ON would make the replicas a
     # different model. Off = the originals, and matches the 213 / 217 sweeps.
-    if studyIDX in (211, 212, 213, 216, 217, 218, 219, 220, 222):
+    if studyIDX in (211, 212, 213, 216, 217, 218, 219, 220, 222, 223, 224):
         REDSHIFT_PIVOT_DIRECT = False
     if rank == 0:
         print(
@@ -1694,8 +1723,9 @@ def main(args, rank, world_size, local_rank, device):
     # Normalization statistics are computed over the TRAIN objects only (of the
     # realistic set) to avoid val/test leakage. The stats path is distinct from
     # the old all-files cache so a stale/leaky cache can't be silently reused,
-    # and per band key set so the LSST run never loads the PS1 stats.
-    norm_stats_path = default_norm_stats_path(BAND_KEYS)
+    # and per band key set so the LSST run never loads the PS1 stats (and per
+    # population, so 223 / 224 never load the 10000 set's).
+    norm_stats_path = default_norm_stats_path(BAND_KEYS, KN_DATASET)
     train_norm_files = sorted(
         f
         for f in realistic_files
@@ -2264,6 +2294,7 @@ def main(args, rank, world_size, local_rank, device):
                     "kn_realistic_glob": args.kn_realistic_glob,
                     "kn_dense_glob": args.kn_dense_glob,
                     "norm_stats_path": norm_stats_path,
+                    "kn_dataset": KN_DATASET,
                     "config_study": studyIDX,
                     "seed": SEED,
                 },
