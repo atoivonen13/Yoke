@@ -39,6 +39,7 @@ from yoke.utils.checkpointing import save_model_and_optimizer
 from yoke.utils.checkpointing import load_direct_loderunner_checkpoint_9band
 from yoke.utils.checkpointing import build_finetune_optimizer
 from yoke.utils.checkpointing import update_best_checkpoint
+from yoke.utils.checkpointing import prune_epoch_checkpoints
 from yoke.utils.parallel import setup_distributed, cleanup_distributed
 from yoke.lr_schedulers import CosineWithWarmupScheduler
 from yoke.helpers import cli
@@ -2332,6 +2333,30 @@ def main(args, rank, world_size, local_rank, device):
                     f"(median loss {best_loss:.6f}) -> {best_path}",
                     flush=True,
                 )
+
+            # Thin out the per-epoch checkpoints (~4.7 GB each for the full-scope
+            # ViT): keep the last 2 whole for the restart chain, keep every
+            # keep_every-th epoch and the best val epoch as model-only files for
+            # the --sweep_epochs evals, delete the rest. keep_every 10 / 20 at
+            # 1000 / 2000 epochs still covers the 600:1000:20 / 1200:2000:40
+            # sweeps. A cleanup failure must not stop the run.
+            keep_every = max(10, total_epochs // 100)
+            try:
+                deleted, slimmed = prune_epoch_checkpoints(
+                    RUN_STUDY,
+                    epochIDX,
+                    keep_last=2,
+                    keep_every=keep_every,
+                    protect=(best_epoch,) if best_epoch is not None else (),
+                )
+                if deleted or slimmed:
+                    print(
+                        f"Pruned checkpoints (keep every {keep_every}): "
+                        f"{len(deleted)} deleted, {len(slimmed)} slimmed",
+                        flush=True,
+                    )
+            except (OSError, RuntimeError) as err:
+                print(f"WARNING: checkpoint pruning failed: {err}", flush=True)
 
     if rank == 0:
         #############################################

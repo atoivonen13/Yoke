@@ -7,6 +7,7 @@ evaluation processes, ensuring that model states can be saved and restored effec
 
 import os
 import glob
+import re
 import shutil
 import copy
 import warnings
@@ -437,13 +438,102 @@ def update_best_checkpoint(
         return None, None, None
 
     best_dst = os.path.join(ckpt_dir, f"study{studyIDX:03d}_modelState_best.pth")
+    # Which epoch _best holds, so an unchanged best is not re-copied every epoch
+    # (a full-scope ViT checkpoint is ~4.7 GB).
+    marker = best_dst + ".epoch"
+    try:
+        with open(marker) as f:
+            held_epoch = int(f.read().strip())
+    except (OSError, ValueError):
+        held_epoch = None
+    if held_epoch == best_epoch and os.path.exists(best_dst):
+        return best_epoch, best_loss, best_dst
+
     # Copy (not symlink/rename) so the per-epoch file stays intact for the
     # continuation chain and _best is self-contained. Atomic-ish: write to a temp
     # name then replace, so a crash mid-copy never leaves a truncated _best.
     tmp_dst = best_dst + ".tmp"
     shutil.copyfile(best_src, tmp_dst)
     os.replace(tmp_dst, best_dst)
+    with open(marker, "w") as f:
+        f.write(f"{best_epoch}\n")
     return best_epoch, best_loss, best_dst
+
+
+# Checkpoint entries only a training restart reads; the evals and inference
+# load the raw model weights plus the config keys.
+TRAINING_ONLY_CHECKPOINT_KEYS = ("optimizer_state_dict", "ema_state_dict")
+
+
+def _load_checkpoint_lazily(path: str) -> dict:
+    """Load a checkpoint memory-mapped (tensors read on demand), else fully."""
+    try:
+        return torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    except RuntimeError:
+        # Legacy (non-zip) files cannot be memory-mapped.
+        return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def prune_epoch_checkpoints(
+    studyIDX: int,
+    epoch: int,
+    keep_last: int = 2,
+    keep_every: int = 10,
+    protect: tuple = (),
+    ckpt_dir: str = "./",
+    dry_run: bool = False,
+) -> tuple:
+    """Thin out the per-epoch checkpoints of a study.
+
+    Every epoch writes a full ``study{IDX}_modelState_epoch{NNNN}.pth`` (model,
+    optimizer and EMA state). Of the files older than the last ``keep_last``
+    epochs (``epoch - keep_last`` and below), this deletes every epoch that is
+    not a multiple of ``keep_every`` and is not in ``protect``, and strips the
+    kept ones of their training-only state (``TRAINING_ONLY_CHECKPOINT_KEYS``),
+    so they still load in the evals but cannot resume training. The last
+    ``keep_last`` epochs stay whole: the continuation chain resumes from the
+    latest, and the one before it covers a crash mid-save. Pass the best val
+    epoch in ``protect`` so :func:`update_best_checkpoint` always finds it.
+
+    Args:
+        studyIDX (int): Study index, for the checkpoint filename pattern.
+        epoch (int): Latest completed epoch.
+        keep_last (int): Number of most recent epochs left untouched.
+        keep_every (int): Epochs that are multiples of this are kept (slimmed).
+        protect (tuple): Further epochs to keep (slimmed).
+        ckpt_dir (str): Directory holding the per-epoch checkpoints.
+        dry_run (bool): Only report what would change.
+
+    Returns:
+        tuple: ``(deleted, slimmed)`` lists of checkpoint paths.
+    """
+    pattern = re.compile(rf"study{studyIDX:03d}_modelState_epoch(\d+)\.pth")
+    deleted, slimmed = [], []
+    for name in sorted(os.listdir(ckpt_dir)):
+        match = pattern.fullmatch(name)
+        if match is None:
+            continue
+        ep = int(match.group(1))
+        if ep > epoch - keep_last:
+            continue
+        path = os.path.join(ckpt_dir, name)
+        if ep % keep_every and ep not in protect:
+            if not dry_run:
+                os.remove(path)
+            deleted.append(path)
+            continue
+        ckpt = _load_checkpoint_lazily(path)
+        if not any(ckpt.get(k) is not None for k in TRAINING_ONLY_CHECKPOINT_KEYS):
+            continue
+        if not dry_run:
+            for key in TRAINING_ONLY_CHECKPOINT_KEYS:
+                ckpt.pop(key, None)
+            tmp_path = path + ".tmp"
+            torch.save(ckpt, tmp_path)
+            del ckpt
+            os.replace(tmp_path, path)
+        slimmed.append(path)
+    return deleted, slimmed
 
 
 def save_model_and_optimizer_hdf5(
