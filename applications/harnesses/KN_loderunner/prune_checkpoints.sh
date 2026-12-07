@@ -71,6 +71,16 @@ if [ $# -eq 0 ]; then
     set -- study_*
 fi
 
+# Refuse a mistyped command line (e.g. "-a 20": -a takes no value, so getopts
+# stops there and every later option would be read as a study dir).
+for d in "$@"; do
+    if [ ! -d "$d" ] || ! [[ "$(basename "${d%/}")" =~ ^study_[0-9]+$ ]]; then
+        echo "ERROR: '$d' is not a study_<N> directory (options go before the" \
+            "study dirs; -a takes no value). Nothing was changed." >&2
+        exit 1
+    fi
+done
+
 total_bytes=0
 n_del_all=0
 for d in "$@"; do
