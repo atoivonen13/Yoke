@@ -5,11 +5,15 @@
 #
 # In each study_<N> dir, every study<N>_modelState_epochNNNN.pth is deleted
 # EXCEPT:
-#   - the last 2 epochs on disk (the restart chain resumes from the latest, so
-#     a study that is still training is safe),
+#   - the last KEEP_LAST epochs on disk (-l, default 2; the restart chain
+#     resumes from the latest, so a study that is still training is safe),
 #   - every KEEP_EVERY-th epoch (-e, default 10), so --sweep_epochs evals still
 #     find their checkpoints: 10 covers 200:300:10 and 600:1000:20, 20 covers
 #     1200:2000:40,
+#   - before epoch SPARSE_BEFORE (-s, default off) only every SPARSE_EVERY-th
+#     epoch (-E, default 100) instead. Nothing reads checkpoints from before the
+#     eval sweep window (the loss curves come from the val CSVs), so set -s to
+#     the sweep start: 1200 for 2000-ep runs, 600 for 1000, 200 for 300,
 #   - the best val epoch (last "Best-so-far val epoch N" in the training .out),
 #   - every epoch an eval scored ("...study<N>_modelState_epochNNNN" in
 #     eval_<N>_*.out, looked up in the dir that holds runs/),
@@ -18,23 +22,30 @@
 #
 #   bash ../prune_checkpoints.sh                     # dry run, every study_*
 #   bash ../prune_checkpoints.sh -e 20 study_225 study_22[567]0[0-4]
+#   bash ../prune_checkpoints.sh -e 20 -s 1200 study_225   # 1/100 before 1200
 #   bash ../prune_checkpoints.sh -k "95 145" study_136
 #   bash ../prune_checkpoints.sh -a                  # delete
 
 set -uo pipefail
 
 usage() {
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
 APPLY=0
 KEEP_EVERY=10
+KEEP_LAST=2
+SPARSE_BEFORE=0
+SPARSE_EVERY=100
 EXTRA=""
-while getopts "ae:k:h" opt; do
+while getopts "ae:l:s:E:k:h" opt; do
     case "$opt" in
         a) APPLY=1 ;;
         e) KEEP_EVERY="$OPTARG" ;;
+        l) KEEP_LAST="$OPTARG" ;;
+        s) SPARSE_BEFORE="$OPTARG" ;;
+        E) SPARSE_EVERY="$OPTARG" ;;
         k) EXTRA="$OPTARG" ;;
         h) usage 0 ;;
         *) usage 1 ;;
@@ -42,8 +53,14 @@ while getopts "ae:k:h" opt; do
 done
 shift $((OPTIND - 1))
 
-if ! [[ "$KEEP_EVERY" =~ ^[1-9][0-9]*$ ]]; then
-    echo "ERROR: -e needs a positive integer, got '$KEEP_EVERY'" >&2
+for opt in "-e $KEEP_EVERY" "-l $KEEP_LAST" "-E $SPARSE_EVERY"; do
+    if ! [[ "${opt#* }" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: ${opt%% *} needs a positive integer, got '${opt#* }'" >&2
+        exit 1
+    fi
+done
+if ! [[ "$SPARSE_BEFORE" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: -s needs a non-negative integer, got '$SPARSE_BEFORE'" >&2
     exit 1
 fi
 
@@ -87,7 +104,11 @@ for d in "$@"; do
         [ -e "$f" ] || continue
         e=${f##*epoch}
         e=$((10#${e%.pth}))
-        if [ "$e" -gt $((last - 2)) ] || [ $((e % KEEP_EVERY)) -eq 0 ] \
+        every=$KEEP_EVERY
+        if [ "$e" -lt "$SPARSE_BEFORE" ]; then
+            every=$SPARSE_EVERY
+        fi
+        if [ "$e" -gt $((last - KEEP_LAST)) ] || [ $((e % every)) -eq 0 ] \
             || [[ "$protect" == *" $e "* ]]; then
             n_kept=$((n_kept + 1))
             continue
@@ -102,7 +123,11 @@ for d in "$@"; do
     total_bytes=$((total_bytes + bytes))
     n_del_all=$((n_del_all + n_del))
     verb=$([ "$APPLY" = 1 ] && echo "deleted" || echo "would delete")
-    echo "$d: last ${last}, best ${best:-?}, evals [${evals% }], every ${KEEP_EVERY}" \
+    rule="every ${KEEP_EVERY}, last ${KEEP_LAST}"
+    if [ "$SPARSE_BEFORE" -gt 0 ]; then
+        rule="${rule}, every ${SPARSE_EVERY} before ${SPARSE_BEFORE}"
+    fi
+    echo "$d: last ${last}, best ${best:-?}, evals [${evals% }], ${rule}" \
         "-> ${verb} ${n_del} ($((bytes / 1000000000)) GB), kept ${n_kept}"
 done
 
