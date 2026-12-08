@@ -46,6 +46,12 @@ Figures (PDF + PNG) in ``runs/study_NNN/figures``, drawn in ``--style``
                         cutoff, trailing window, cap). Needs the realistic and
                         uniform npz sets (globs default to the ones the eval
                         recorded in ``eval_meta.json``); skipped if unreadable.
+  8. ``pred_vs_truth_minctxN`` / ``examples_minctxN``  4 and 6 restricted to
+                        the objects with at least N detections in the context
+                        the model saw (``--min_context_detections``, default 4;
+                        0 = skip). The examples are the RMSE-percentile objects
+                        of that subset. The counts are rebuilt from the
+                        realistic npz as for 7; skipped if unreadable.
 
 plus ``metrics.csv`` / ``metrics.tex`` (per band and pooled).
 
@@ -1092,6 +1098,30 @@ def object_context(run: dict, stem: str, sources: dict, what: str) -> dict | Non
             "forecast": forecast, "x_lim": x_lim}
 
 
+def context_counts(run: dict, sources: dict) -> pd.Series | None:
+    """Detections in the context the eval fed each scored object (index = stem).
+
+    Rebuilt from the realistic npz with ``eval_context``. Objects whose npz is
+    missing are left out (and counted in the printout); None if none is found.
+    """
+    cutoff = float(run["signature"].get("late_time_cutoff_days", 2.0))
+    pattern = sources["realistic_glob"]
+    paths = {os.path.splitext(os.path.basename(p))[0]: p
+             for p in glob.glob(pattern)}
+    stems = sorted(run["uniform"]["stem"].unique())
+    counts = {}
+    for stem in stems:
+        if stem not in paths:
+            continue
+        ctx = eval_context(*read_npz_stream(paths[stem], True), cutoff,
+                           sources["window_days"], sources["max_context_len"])
+        counts[stem] = 0 if ctx is None else len(ctx["phase"])
+    if len(counts) < len(stems):
+        print(f"{run['label']}: {len(stems) - len(counts)} of {len(stems)} scored "
+              f"objects not found in the realistic set {pattern!r}.")
+    return pd.Series(counts, dtype=np.int64) if counts else None
+
+
 def median_example(run: dict, stem: str | None, sources: dict) -> dict | None:
     """Context, uniform truth and forecast of the median object (or ``stem``)."""
     per_obj = per_object_rmse(run)
@@ -1227,6 +1257,41 @@ def print_summary(run: dict, table: pd.DataFrame) -> None:
         print(f"  {r['group']:>6}" + "".join(f"{r[c]:>14.4f}" for c in cols))
 
 
+def min_context_figures(run: dict, args: argparse.Namespace, sources: dict,
+                        title: str | None) -> list:
+    """``(name, figure)`` of pred_vs_truth and examples for well-sampled objects.
+
+    Only the objects with at least ``args.min_context_detections`` detections
+    in their context; the examples are that subset's RMSE-percentile objects
+    (``--example_stems`` applies to the full-set figure only). Empty if
+    disabled or the counts cannot be rebuilt.
+    """
+    n_min = args.min_context_detections
+    if n_min <= 0:
+        return []
+    counts = context_counts(run, sources)
+    if counts is None:
+        print(f"{run['label']}: no realistic npz found; skipping the "
+              f"min-{n_min}-detection figures.")
+        return []
+    keep = set(counts.index[counts >= n_min])
+    print(f"{run['label']}: {len(keep)} of {len(counts)} objects have >= {n_min} "
+          f"context detections (median {int(counts.median())})")
+    if not keep:
+        return []
+    sub = dict(run)  # shallow copy: restrict_to replaces the point tables
+    restrict_to(sub, keep)
+    sub_title = None if title is None else (
+        f"{title}; $\\geq${n_min} context detections "
+        f"({len(keep)} of {len(counts)} objects)")
+    return [
+        (f"pred_vs_truth_minctx{n_min}", fig_pred_vs_truth(sub, sub_title)),
+        (f"examples_minctx{n_min}", fig_examples(
+            sub, args.example_bands, None, sub_title,
+            tuple(args.example_percentiles), sources)),
+    ]
+
+
 def main() -> None:
     """Load one study's eval outputs and write its figures and tables."""
     p = argparse.ArgumentParser(description=__doc__,
@@ -1270,6 +1335,10 @@ def main() -> None:
                    "eval context; not in eval_meta.json).")
     p.add_argument("--max_context_len", type=int, default=12,
                    help="The checkpoint's context cap.")
+    p.add_argument("--min_context_detections", type=int, default=4,
+                   help="Also draw pred_vs_truth and examples for only the "
+                   "objects with at least this many context detections "
+                   "(*_minctxN); 0 = skip.")
     p.add_argument("--n_boot", type=int, default=500,
                    help="Object-bootstrap resamples for the CIs.")
     p.add_argument("--seed", type=int, default=0)
@@ -1300,6 +1369,7 @@ def main() -> None:
         "max_context_len": args.max_context_len,
     }
     example = median_example(run, args.median_example_stem, sources)
+    subset_figs = min_context_figures(run, args, sources, title)
 
     for name, fig in (
         ("loss", fig_loss(run, title)),
@@ -1315,6 +1385,7 @@ def main() -> None:
             run, example, True, title)),
         ("median_example_forecast_3band", example and fig_median_example(
             run, example, True, title, args.median_example_bands)),
+        *subset_figs,
     ):
         if fig is not None:
             save(fig, outdir, name, fmts)
