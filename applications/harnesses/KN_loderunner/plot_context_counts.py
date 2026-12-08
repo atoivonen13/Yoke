@@ -1,20 +1,31 @@
-"""Distribution of the number of detections in the eval context, per object.
+"""Distributions of the eval context per object: detection count and time span.
 
 The context is rebuilt exactly as the late-time eval builds it
 (``plot_run_report.eval_context``): the realistic detections (upper limits
 dropped) with phase <= ``--cutoff_days`` from the first detection, then the
 trailing ``--window_days`` window ending at the last of them, then the
-``--max_context_len`` cap. The bars are the fraction of objects per count, one
-series per split; the hatched part of the top bin is the objects whose window
-held more than the cap (thinned to it). ``--min_context_detections`` marks the
-``plot_run_report`` ``*_minctxN`` cut. No model / GPU needed. Run on the cluster
-from the KN_loderunner dir:
+``--max_context_len`` cap. Two figures, one series per split:
+
+  * ``context_counts``  fraction of objects per detection count; the hatched
+    part of the top bin is the objects whose window held more than the cap
+    (thinned to it). ``--min_context_detections`` marks the
+    ``plot_run_report`` ``*_minctxN`` cut.
+  * ``context_spans``  fraction of objects per ``--span_bin_hours`` bin of the
+    span, the time from the first to the last context detection (the largest
+    separation between two context points; 0 for a single detection, which
+    lands in the first bin). It is the span of the context the model saw: the
+    cap keeps the most recent detections, so an over-full window loses its
+    oldest and its span shrinks. ``--min_context_span_hours`` marks the
+    ``*_minspanXh`` cut.
+
+No model / GPU needed. Run on the cluster from the KN_loderunner dir:
 
     python plot_context_counts.py                  # 500Mpc_25000, all splits
     python plot_context_counts.py --splits test --min_context_detections 6
 
-Writes ``context_counts.{pdf,png}`` and ``context_counts.csv`` (one row per
-object: stem, split, count, uncapped window count) to ``--outdir``.
+Writes ``context_counts.{pdf,png}``, ``context_spans.{pdf,png}`` and
+``context_counts.csv`` (one row per object: stem, split, count, uncapped window
+count, span in hours) to ``--outdir``.
 """
 
 from __future__ import annotations
@@ -39,6 +50,7 @@ from plot_run_report import (  # noqa: E402
     figsize,
     read_npz_stream,
     save,
+    series_style,
     top_legend,
 )
 from pub_style import add_style_args  # noqa: E402
@@ -52,7 +64,10 @@ SPLIT_LABELS = {"train": "Train", "val": "Validation", "test": "Test"}
 
 def count_contexts(paths: dict, stems: list, cutoff_days: float,
                    window_days: float, max_context_len: int) -> pd.DataFrame:
-    """Per-object context count and uncapped window count (missing npz skipped)."""
+    """Per-object context count, uncapped window count and span in hours.
+
+    Objects with no npz in ``paths`` are skipped.
+    """
     rows = []
     for i, stem in enumerate(stems):
         if stem not in paths:
@@ -62,10 +77,12 @@ def count_contexts(paths: dict, stems: list, cutoff_days: float,
         full = eval_context(*stream, cutoff_days, window_days, np.iinfo(np.int32).max)
         rows.append({"stem": stem,
                      "count": 0 if ctx is None else len(ctx["phase"]),
-                     "window": 0 if full is None else len(full["phase"])})
+                     "window": 0 if full is None else len(full["phase"]),
+                     "span_hours": 0.0 if ctx is None else
+                     24 * float(ctx["phase"][-1] - ctx["phase"][0])})
         if (i + 1) % 5000 == 0:
             print(f"  {i + 1} / {len(stems)}", flush=True)
-    return pd.DataFrame(rows, columns=["stem", "count", "window"])
+    return pd.DataFrame(rows, columns=["stem", "count", "window", "span_hours"])
 
 
 def fig_counts(df: pd.DataFrame, splits: list, max_context_len: int,
@@ -104,17 +121,51 @@ def fig_counts(df: pd.DataFrame, splits: list, max_context_len: int,
     return fig
 
 
+def fig_spans(df: pd.DataFrame, splits: list, max_hours: float, bin_hours: float,
+              span_min: float, title: str | None) -> plt.Figure:
+    """Fraction of objects per context-span bin, one step line per split."""
+    fig, ax = plt.subplots(figsize=figsize("half_w", 2.6))
+    top = max(max_hours, float(df["span_hours"].max()))
+    edges = np.arange(0.0, top + bin_hours, bin_hours)
+    handles, labels = [], []
+    for i, split in enumerate(splits):
+        d = df[df["split"] == split]
+        # The last edge is inclusive, so a span of exactly ``top`` is counted.
+        n, _ = np.histogram(d["span_hours"], edges)
+        st = series_style(i)
+        h = ax.stairs(100 * n / len(d), edges, color=st["color"], ls=st["ls"],
+                      lw=LOOK["lw_thin"])
+        handles.append(h)
+        keep = (d["span_hours"] > span_min).mean()
+        labels.append(f"{SPLIT_LABELS.get(split, split)} ({len(d)}; "
+                      f"{keep:.0%} $>${span_min:g} h)")
+    if span_min > 0:
+        ax.axvline(span_min, color=LOOK["muted"], ls="--", lw=LOOK["lw_thin"])
+    ax.set_xlim(0, edges[-1])
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("Context span, first to last detection (h)")
+    ax.set_ylabel(f"Objects per {bin_hours:g} h (%)")
+    top_legend(fig, handles, labels, ncol=1, title=title)
+    return fig
+
+
 def print_table(df: pd.DataFrame, splits: list, max_context_len: int) -> None:
-    """Per split: count percentiles, fraction at each threshold, fraction capped."""
+    """Per split: count and span percentiles, fractions past cuts, fraction capped."""
     for split in splits:
-        c = df.loc[df["split"] == split, "count"]
-        w = df.loc[df["split"] == split, "window"]
+        d = df[df["split"] == split]
+        c, w, s = d["count"], d["window"], d["span_hours"]
         q = np.percentile(c, [5, 25, 50, 75, 95])
         print(f"{split}: {len(c)} objects; count mean {c.mean():.2f}, "
               f"pct 5/25/50/75/95 = {' / '.join(f'{v:g}' for v in q)}; "
               f"window over cap {(w > max_context_len).mean():.1%}")
         print("  >= n: " + ", ".join(f"{n}: {(c >= n).mean():.1%}"
                                      for n in range(2, max_context_len + 1)))
+        q = np.percentile(s, [5, 25, 50, 75, 95])
+        print(f"  span (h) mean {s.mean():.2f}, pct 5/25/50/75/95 = "
+              f"{' / '.join(f'{v:.2f}' for v in q)}; single detection "
+              f"{(c == 1).mean():.1%}")
+        print("  > h: " + ", ".join(f"{h:g}: {(s > h).mean():.1%}"
+                                    for h in (0.5, 1, 2, 3, 6, 12, 24)))
 
 
 def main() -> None:
@@ -133,6 +184,10 @@ def main() -> None:
                    help="The checkpoint's context cap.")
     p.add_argument("--min_context_detections", type=int, default=4,
                    help="Marks this cut (0 = no marker).")
+    p.add_argument("--min_context_span_hours", type=float, default=1.0,
+                   help="Marks this span cut (0 = no marker).")
+    p.add_argument("--span_bin_hours", type=float, default=1.0,
+                   help="Bin width of the span histogram.")
     p.add_argument("--outdir", default=".")
     p.add_argument("--formats", nargs="+", default=["pdf", "png"])
     p.add_argument("--no_title", action="store_true")
@@ -168,6 +223,11 @@ def main() -> None:
     save(fig_counts(df, args.splits, args.max_context_len,
                     args.min_context_detections, title),
          args.outdir, "context_counts", tuple(args.formats))
+    # The span can reach the shorter of the window and the cutoff.
+    max_hours = 24 * min(args.window_days, args.cutoff_days)
+    save(fig_spans(df, args.splits, max_hours, args.span_bin_hours,
+                   args.min_context_span_hours, title),
+         args.outdir, "context_spans", tuple(args.formats))
 
 
 if __name__ == "__main__":

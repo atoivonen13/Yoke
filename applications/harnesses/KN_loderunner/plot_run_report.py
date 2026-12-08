@@ -54,8 +54,10 @@ Figures (PDF + PNG) in ``runs/study_NNN/figures``, drawn in ``--style``
                         realistic npz as for 7; skipped if unreadable.
   9. ``pred_vs_truth_minspanXh`` / ``examples_minspanXh``  the same, for the
                         objects whose context spans more than X hours from its
-                        first to its last detection (``--min_context_span_days``,
-                        default 1/24 = 1 h; 0 = skip).
+                        first to its last detection (``--min_context_span_hours``,
+                        default 1; 0 = skip).
+ 10. ``pred_vs_truth_minctxN_minspanXh`` / ``examples_minctxN_minspanXh``  the
+                        objects passing both 8 and 9 (when both are on).
 
 plus ``metrics.csv`` / ``metrics.tex`` (per band and pooled).
 
@@ -1271,22 +1273,24 @@ def context_subset_figures(run: dict, args: argparse.Namespace, sources: dict,
     """``(name, figure)`` of pred_vs_truth and examples per context cut.
 
     The cuts: at least ``args.min_context_detections`` detections in the
-    context (``*_minctxN``), and a context spanning more than
-    ``args.min_context_span_days`` from its first to its last detection
-    (``*_minspanXh``, X in hours); a cut <= 0 is off. The examples are each
+    context (``*_minctxN``), a context spanning more than
+    ``args.min_context_span_hours`` from its first to its last detection
+    (``*_minspanXh``), and, when both are on, the two together
+    (``*_minctxN_minspanXh``); a cut <= 0 is off. The examples are each
     subset's RMSE-percentile objects (``--example_stems`` applies to the
     full-set figure only). Empty if every cut is off or the contexts cannot be
     rebuilt.
     """
-    n_min, span_min = args.min_context_detections, args.min_context_span_days
-    hours = f"{24 * span_min:g}"
-    cuts = []
-    if n_min > 0:
-        cuts.append((f"minctx{n_min}", lambda s: s["count"] >= n_min,
-                     f"$\\geq${n_min} context detections"))
-    if span_min > 0:
-        cuts.append((f"minspan{hours}h", lambda s: s["span"] > span_min,
-                     f"context span $>${hours} h"))
+    n_min, span_h = args.min_context_detections, args.min_context_span_hours
+    ctx_cut = (f"minctx{n_min}", lambda s: s["count"] >= n_min,
+               f"$\\geq${n_min} context detections")
+    span_cut = (f"minspan{span_h:g}h", lambda s: s["span"] > span_h / 24,
+                f"context span $>${span_h:g} h")
+    cuts = [c for c, on in ((ctx_cut, n_min > 0), (span_cut, span_h > 0)) if on]
+    if len(cuts) == 2:
+        cuts.append((f"{ctx_cut[0]}_{span_cut[0]}",
+                     lambda s: ctx_cut[1](s) & span_cut[1](s),
+                     f"{ctx_cut[2]}, {span_cut[2]}"))
     if not cuts:
         return []
     stats = context_stats(run, sources)
@@ -1363,10 +1367,11 @@ def main() -> None:
                    help="Also draw pred_vs_truth and examples for only the "
                    "objects with at least this many context detections "
                    "(*_minctxN); 0 = skip.")
-    p.add_argument("--min_context_span_days", type=float, default=1 / 24,
+    p.add_argument("--min_context_span_hours", type=float, default=1.0,
                    help="Also draw them for only the objects whose context "
-                   "spans more than this many days from its first to its last "
-                   "detection (*_minspanXh, X in hours; default 1 h); 0 = skip.")
+                   "spans more than this many hours from its first to its last "
+                   "detection (*_minspanXh), and for those passing both cuts "
+                   "(*_minctxN_minspanXh); 0 = skip.")
     p.add_argument("--n_boot", type=int, default=500,
                    help="Object-bootstrap resamples for the CIs.")
     p.add_argument("--seed", type=int, default=0)
