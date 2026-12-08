@@ -52,6 +52,10 @@ Figures (PDF + PNG) in ``runs/study_NNN/figures``, drawn in ``--style``
                         0 = skip). The examples are the RMSE-percentile objects
                         of that subset. The counts are rebuilt from the
                         realistic npz as for 7; skipped if unreadable.
+  9. ``pred_vs_truth_minspanXh`` / ``examples_minspanXh``  the same, for the
+                        objects whose context spans more than X hours from its
+                        first to its last detection (``--min_context_span_days``,
+                        default 1/24 = 1 h; 0 = skip).
 
 plus ``metrics.csv`` / ``metrics.tex`` (per band and pooled).
 
@@ -1098,28 +1102,33 @@ def object_context(run: dict, stem: str, sources: dict, what: str) -> dict | Non
             "forecast": forecast, "x_lim": x_lim}
 
 
-def context_counts(run: dict, sources: dict) -> pd.Series | None:
-    """Detections in the context the eval fed each scored object (index = stem).
+def context_stats(run: dict, sources: dict) -> pd.DataFrame | None:
+    """The context the eval fed each scored object: ``count``, ``span`` (index = stem).
 
-    Rebuilt from the realistic npz with ``eval_context``. Objects whose npz is
-    missing are left out (and counted in the printout); None if none is found.
+    ``count`` = its detections, ``span`` = days from its first to its last
+    detection (0 for one). Rebuilt from the realistic npz with ``eval_context``.
+    Objects whose npz is missing are left out (and counted in the printout);
+    None if none is found.
     """
     cutoff = float(run["signature"].get("late_time_cutoff_days", 2.0))
     pattern = sources["realistic_glob"]
     paths = {os.path.splitext(os.path.basename(p))[0]: p
              for p in glob.glob(pattern)}
     stems = sorted(run["uniform"]["stem"].unique())
-    counts = {}
+    rows = {}
     for stem in stems:
         if stem not in paths:
             continue
         ctx = eval_context(*read_npz_stream(paths[stem], True), cutoff,
                            sources["window_days"], sources["max_context_len"])
-        counts[stem] = 0 if ctx is None else len(ctx["phase"])
-    if len(counts) < len(stems):
-        print(f"{run['label']}: {len(stems) - len(counts)} of {len(stems)} scored "
+        rows[stem] = ((0, 0.0) if ctx is None else
+                      (len(ctx["phase"]), float(ctx["phase"][-1] - ctx["phase"][0])))
+    if len(rows) < len(stems):
+        print(f"{run['label']}: {len(stems) - len(rows)} of {len(stems)} scored "
               f"objects not found in the realistic set {pattern!r}.")
-    return pd.Series(counts, dtype=np.int64) if counts else None
+    if not rows:
+        return None
+    return pd.DataFrame.from_dict(rows, orient="index", columns=["count", "span"])
 
 
 def median_example(run: dict, stem: str | None, sources: dict) -> dict | None:
@@ -1257,39 +1266,54 @@ def print_summary(run: dict, table: pd.DataFrame) -> None:
         print(f"  {r['group']:>6}" + "".join(f"{r[c]:>14.4f}" for c in cols))
 
 
-def min_context_figures(run: dict, args: argparse.Namespace, sources: dict,
-                        title: str | None) -> list:
-    """``(name, figure)`` of pred_vs_truth and examples for well-sampled objects.
+def context_subset_figures(run: dict, args: argparse.Namespace, sources: dict,
+                           title: str | None) -> list:
+    """``(name, figure)`` of pred_vs_truth and examples per context cut.
 
-    Only the objects with at least ``args.min_context_detections`` detections
-    in their context; the examples are that subset's RMSE-percentile objects
-    (``--example_stems`` applies to the full-set figure only). Empty if
-    disabled or the counts cannot be rebuilt.
+    The cuts: at least ``args.min_context_detections`` detections in the
+    context (``*_minctxN``), and a context spanning more than
+    ``args.min_context_span_days`` from its first to its last detection
+    (``*_minspanXh``, X in hours); a cut <= 0 is off. The examples are each
+    subset's RMSE-percentile objects (``--example_stems`` applies to the
+    full-set figure only). Empty if every cut is off or the contexts cannot be
+    rebuilt.
     """
-    n_min = args.min_context_detections
-    if n_min <= 0:
+    n_min, span_min = args.min_context_detections, args.min_context_span_days
+    hours = f"{24 * span_min:g}"
+    cuts = []
+    if n_min > 0:
+        cuts.append((f"minctx{n_min}", lambda s: s["count"] >= n_min,
+                     f"$\\geq${n_min} context detections"))
+    if span_min > 0:
+        cuts.append((f"minspan{hours}h", lambda s: s["span"] > span_min,
+                     f"context span $>${hours} h"))
+    if not cuts:
         return []
-    counts = context_counts(run, sources)
-    if counts is None:
+    stats = context_stats(run, sources)
+    if stats is None:
         print(f"{run['label']}: no realistic npz found; skipping the "
-              f"min-{n_min}-detection figures.")
+              f"{', '.join(c[0] for c in cuts)} figures.")
         return []
-    keep = set(counts.index[counts >= n_min])
-    print(f"{run['label']}: {len(keep)} of {len(counts)} objects have >= {n_min} "
-          f"context detections (median {int(counts.median())})")
-    if not keep:
-        return []
-    sub = dict(run)  # shallow copy: restrict_to replaces the point tables
-    restrict_to(sub, keep)
-    sub_title = None if title is None else (
-        f"{title}; $\\geq${n_min} context detections "
-        f"({len(keep)} of {len(counts)} objects)")
-    return [
-        (f"pred_vs_truth_minctx{n_min}", fig_pred_vs_truth(sub, sub_title)),
-        (f"examples_minctx{n_min}", fig_examples(
-            sub, args.example_bands, None, sub_title,
-            tuple(args.example_percentiles), sources)),
-    ]
+    print(f"{run['label']}: context of {len(stats)} objects: median "
+          f"{stats['count'].median():g} detections, span "
+          f"{24 * stats['span'].median():.2f} h")
+    figs = []
+    for suffix, select, label in cuts:
+        keep = set(stats.index[select(stats)])
+        print(f"{run['label']}: {suffix}: {len(keep)} of {len(stats)} objects")
+        if not keep:
+            continue
+        sub = dict(run)  # shallow copy: restrict_to replaces the point tables
+        restrict_to(sub, keep)
+        sub_title = None if title is None else (
+            f"{title}; {label} ({len(keep)} of {len(stats)} objects)")
+        figs += [
+            (f"pred_vs_truth_{suffix}", fig_pred_vs_truth(sub, sub_title)),
+            (f"examples_{suffix}", fig_examples(
+                sub, args.example_bands, None, sub_title,
+                tuple(args.example_percentiles), sources)),
+        ]
+    return figs
 
 
 def main() -> None:
@@ -1339,6 +1363,10 @@ def main() -> None:
                    help="Also draw pred_vs_truth and examples for only the "
                    "objects with at least this many context detections "
                    "(*_minctxN); 0 = skip.")
+    p.add_argument("--min_context_span_days", type=float, default=1 / 24,
+                   help="Also draw them for only the objects whose context "
+                   "spans more than this many days from its first to its last "
+                   "detection (*_minspanXh, X in hours; default 1 h); 0 = skip.")
     p.add_argument("--n_boot", type=int, default=500,
                    help="Object-bootstrap resamples for the CIs.")
     p.add_argument("--seed", type=int, default=0)
@@ -1369,7 +1397,7 @@ def main() -> None:
         "max_context_len": args.max_context_len,
     }
     example = median_example(run, args.median_example_stem, sources)
-    subset_figs = min_context_figures(run, args, sources, title)
+    subset_figs = context_subset_figures(run, args, sources, title)
 
     for name, fig in (
         ("loss", fig_loss(run, title)),
