@@ -13,13 +13,18 @@
 #   bash submit_eval_seeds.sh 211 213          # other configs
 #   bash submit_eval_seeds.sh 21803 22001      # single replicas (5-digit = study)
 #   DRY_RUN=1 bash submit_eval_seeds.sh        # print what would be submitted
-# Env overrides: SEEDS ("0 1 2 3 4"), SWEEP (200:300:10), CONDA_ENV (yoke311),
-# TIME (4:00:00), ACCOUNT, PARTITION, FORCE, DRY_RUN.
+#   SPLIT=kn_lsst_500Mpc_25000 SWEEP=600:1000:20 bash submit_eval_seeds.sh 228
+# Env overrides: SEEDS ("0 1 2 3 4"), SWEEP (200:300:10), SPLIT (unset = the
+# eval's default lists, the 10000 sets'; for another population, the list
+# prefix: <FILELIST_DIR>/<SPLIT>_test.txt / _val.txt), FILELIST_DIR,
+# CONDA_ENV (yoke311), TIME (4:00:00), ACCOUNT, PARTITION, FORCE, DRY_RUN.
 
 set -euo pipefail
 
 SEEDS="${SEEDS:-0 1 2 3 4}"
 SWEEP="${SWEEP:-200:300:10}"
+SPLIT="${SPLIT:-}"
+FILELIST_DIR="${FILELIST_DIR:-/net/sescratch1/exempt/artimis/atoivonen/filelists}"
 CONDA_ENV="${CONDA_ENV:-yoke311}"
 TIME="${TIME:-4:00:00}"
 ACCOUNT="${ACCOUNT:-y26_artimis_ddc_g}"
@@ -59,6 +64,10 @@ for study in "${STUDIES[@]}"; do
         continue
     fi
     cmd="eval_dense_latetime_9band.py --study ${study} --sweep_epochs ${SWEEP}"
+    if [ -n "$SPLIT" ]; then
+        cmd="${cmd} --test_filelist ${FILELIST_DIR}/${SPLIT}_test.txt"
+        cmd="${cmd} --calibrate_filelist ${FILELIST_DIR}/${SPLIT}_val.txt"
+    fi
     if [ "$DRY_RUN" = 1 ]; then
         echo "would submit ${study}: python -u ${cmd}"
         n_sub=$((n_sub + 1))
