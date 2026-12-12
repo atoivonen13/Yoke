@@ -252,14 +252,14 @@ def main(args, rank, world_size, local_rank, device):
     Ngpus = args.Ngpus
     Knodes = args.Knodes
 
-    # Population. Studies 223 / 224 / 228 / 229 / 230 (and their --config_study
-    # replicas) train on the 20-500 Mpc, 25000-object sets with their own object
-    # split, made by
+    # Population. Studies 223 / 224 / 228 / 229 / 230 / 231 (and their
+    # --config_study replicas) train on the 20-500 Mpc, 25000-object sets with
+    # their own object split, made by
     #   make_kn_object_lists.py --prefix kn_lsst_500Mpc_25000 (20000/2500/2500).
     # Set by recipe so the input deck's globs and lists (the 10000 sets) are
     # overridden; every other study keeps the CLI values.
     KN_DATASET = (
-        "500Mpc_25000" if studyIDX in (223, 224, 228, 229, 230)
+        "500Mpc_25000" if studyIDX in (223, 224, 228, 229, 230, 231)
         else KN_DEFAULT_DATASET
     )
     if KN_DATASET != KN_DEFAULT_DATASET:
@@ -766,12 +766,15 @@ def main(args, rank, world_size, local_rank, device):
         BACKBONE_TAIL_LR_MULT = 0.0
     elif studyIDX == 201:  # = 200 with the whole ViT fine-tuned (as 143 vs 142)
         BACKBONE_FINETUNE_SCOPE = "full"
-    elif studyIDX in (202, 205, 212):  # = 200 with the ViT bypassed (as 144 vs 142)
+    elif studyIDX in (202, 205, 212, 231):  # = 200 with the ViT bypassed (as 144 vs 142)
         # 205 = the no-backbone leg of the 203/204 event-token triplet. The
         # token readout is zero-init, so 203/204 start AT this model; 205 is a
         # same-config re-seed of 202.
         # 212 = 205 run to 300 epochs (total_epochs set below): the head-only
         # arm on the same anneal as 208/209/211 (TERMINAL_STEPS = 15000).
+        # 231 = 212 on the 20-500 Mpc, 25000-object population at 1000 epochs
+        # (TERMINAL_STEPS = 50000): the head-only arm of the 228 / 229 / 230
+        # ablation, on their schedule.
         BYPASS_BACKBONE = True
         BACKBONE_TAIL_LR_MULT = 0.0
 
@@ -893,11 +896,11 @@ def main(args, rank, world_size, local_rank, device):
     # ep) gained 0.106; 216 asks whether the schedule is still the lever.
     if studyIDX in (
         208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222, 223, 224,
-        225, 226, 227, 228, 229, 230,
+        225, 226, 227, 228, 229, 230, 231,
     ):
         total_epochs = {
             216: 500, 222: 1000, 224: 1000, 225: 2000, 226: 2000, 227: 2000,
-            228: 1000, 229: 1000, 230: 1000,
+            228: 1000, 229: 1000, 230: 1000, 231: 1000,
         }.get(studyIDX, 300)
         # Guard the CSV row: a stale TERMINAL_STEPS would silently cut the
         # anneal short (or leave it flat past the end).
@@ -1010,9 +1013,10 @@ def main(args, rank, world_size, local_rank, device):
     # both originals ran before the w_z fix, so their redshift term was exactly
     # zero; with w_z now trained, pivot-direct ON would make the replicas a
     # different model. Off = the originals, and matches the 213 / 217 sweeps.
+    # 231 (= 212 on the 500Mpc set) stays off with it.
     if studyIDX in (
         211, 212, 213, 216, 217, 218, 219, 220, 222, 223, 224, 225, 226, 227,
-        228, 229, 230,
+        228, 229, 230, 231,
     ):
         REDSHIFT_PIVOT_DIRECT = False
     if rank == 0:

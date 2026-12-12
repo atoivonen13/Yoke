@@ -115,6 +115,12 @@ CONFIG_LABELS = {
     211: "ViT, full fine-tune",  # pretrained, all blocks unfrozen
     910: "U-Net",
     212: "Task-specific head only",  # ViT bypassed
+    # The same arms on the 20-500 Mpc, 25000-object population (1000 epochs).
+    228: "ViT, fresh weights",
+    229: "ViT, full fine-tune",
+    230: "ViT, decoder fine-tune",
+    911: "U-Net",
+    231: "Task-specific head only",
 }
 # Two-line tick labels of the publication figure (used while the label is the
 # default one above; a --labels override is wrapped automatically instead).
@@ -124,6 +130,11 @@ PUB_LABELS = {
     211: "ViT\nfull fine-tune",
     910: "U-Net",
     212: "Task-specific\nhead only",
+    228: "ViT\nfresh weights",
+    229: "ViT\nfull fine-tune",
+    230: "ViT\ndecoder fine-tune",
+    911: "U-Net",
+    231: "Task-specific\nhead only",
 }
 PUB_YLABELS = {
     "uniform_rmse": "RMSE (mag)",
