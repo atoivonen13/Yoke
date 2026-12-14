@@ -121,6 +121,9 @@ CONFIG_LABELS = {
     230: "ViT, decoder fine-tune",
     911: "U-Net",
     231: "Task-specific head only",
+    # Exposure checks: 232 = 228 at 2.5x batches/epoch; 912 = 911 at 50 epochs.
+    232: "ViT, fresh weights, 2.5x batches",
+    912: "U-Net, 50 epochs",
 }
 # Two-line tick labels of the publication figure (used while the label is the
 # default one above; a --labels override is wrapped automatically instead).
@@ -135,6 +138,8 @@ PUB_LABELS = {
     230: "ViT\ndecoder fine-tune",
     911: "U-Net",
     231: "Task-specific\nhead only",
+    232: "ViT, fresh weights\n2.5x batches",
+    912: "U-Net\n50 epochs",
 }
 PUB_YLABELS = {
     "uniform_rmse": "RMSE (mag)",
