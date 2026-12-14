@@ -11,7 +11,7 @@
 # partition. There are optional other constraints.
 
 #SBATCH --job-name=ddp_s<studyIDX>_e0001
-#SBATCH --account=y26_artimis_ddc_g
+#SBATCH --account=y27_artimis_fmod_g
 #SBATCH --time=1:00:00
 #SBATCH --partition=standard
 #SBATCH --nodes=<KNODES>
