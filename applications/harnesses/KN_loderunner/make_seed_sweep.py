@@ -19,6 +19,13 @@ Run from this directory, like START_study.py:
     python make_seed_sweep.py --configs 213 216 --n_seeds 10 --lanes 4
 
 Use ``--dry_run`` to write the CSV and print the plan without touching runs/.
+
+``--cycle_epochs N`` runs N epochs per Slurm job instead of the templates' 1
+(set in each replica's START input and continuation template before anything is
+submitted). For short epochs (232: ~3 s of compute) the per-job startup, data
+load and queue wait dominate, so N = 20 cuts 1000 jobs to 50:
+
+    python make_seed_sweep.py --configs 232 --n_seeds 1 --cycle_epochs 20 ...
 """
 
 import argparse
@@ -44,10 +51,16 @@ parser.add_argument("--cpFile", default="./cp_files.txt")
 parser.add_argument("--start_script", default=None,
                     help="Path to START_study.py. Default: ./ then ../, then "
                     "applications/harnesses/ of the installed yoke repo.")
+parser.add_argument("--cycle_epochs", type=int, default=None,
+                    help="Epochs per Slurm job. Default: the templates' value "
+                    "(1). Keep N x (epoch + checkpoint time) well under the "
+                    "job's time limit: a job that times out does not resubmit.")
 parser.add_argument("--dry_run", action="store_true")
 args = parser.parse_args()
 if args.sweep_csv is None:
     args.sweep_csv = "./seed_sweep_" + "_".join(map(str, args.configs)) + ".csv"
+if args.cycle_epochs is not None and args.cycle_epochs < 1:
+    raise ValueError("--cycle_epochs must be >= 1.")
 
 
 def find_start_script() -> str:
@@ -116,8 +129,22 @@ for i, lane in enumerate(lanes):
 sweep.to_csv(args.sweep_csv)
 print(f"Wrote {args.sweep_csv}")
 print(f"Using {start_script}")
+if args.cycle_epochs is not None:
+    print(f"cycle_epochs = {args.cycle_epochs} epochs per job")
 if args.dry_run:
     raise SystemExit(0)
+
+
+def set_cycle_epochs(path: str, n: int) -> None:
+    """Set the value line after ``--cycle_epochs`` in a rendered input file."""
+    with open(path) as f:
+        lines = f.read().split("\n")
+    idx = [i for i, line in enumerate(lines) if line.strip() == "--cycle_epochs"]
+    if len(idx) != 1 or idx[0] + 1 >= len(lines):
+        raise ValueError(f"expected one '--cycle_epochs' line in {path}")
+    lines[idx[0] + 1] = str(n)
+    with open(path, "w") as f:
+        f.write("\n".join(lines))
 
 # Build every study dir (templates, inputs, copied scripts) without submitting.
 # An older START_study.py without --no_submit exits on the unknown flag here, so
@@ -127,6 +154,14 @@ subprocess.run(
      "--rundir", args.rundir, "--cpFile", args.cpFile, "--no_submit"],
     check=True,
 )
+
+# The first job reads study<N>_START.input; every continuation is rendered from
+# the study dir's training_input.tmpl, so both carry the value.
+if args.cycle_epochs is not None:
+    for s in order:
+        study_dir = os.path.join(args.rundir, f"study_{s:03d}")
+        for name in (f"study{s:03d}_START.input", "training_input.tmpl"):
+            set_cycle_epochs(os.path.join(study_dir, name), args.cycle_epochs)
 
 for lane in lanes:
     for cur, nxt in zip(lane, lane[1:]):
