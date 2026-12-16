@@ -134,6 +134,7 @@ CONFIG_LABELS = {
     # Exposure checks: 232 = 228 at 2.5x batches/epoch; 912 = 911 at 50 epochs.
     232: "ViT, fresh weights, 2.5x batches",
     233: "ViT, fresh weights, 2.5x batches, 1500 epochs",
+    234: "ViT, full fine-tune, 2.5x batches, 1500 epochs",
     912: "U-Net, 50 epochs",
 }
 # Two-line tick labels of the publication figure (used while the label is the
@@ -151,6 +152,7 @@ PUB_LABELS = {
     231: "Task-specific\nhead only",
     232: "ViT, fresh weights\n2.5x batches",
     233: "ViT, fresh weights\n2.5x batches, 1500 ep",
+    234: "ViT, full fine-tune\n2.5x batches, 1500 ep",
     912: "U-Net\n50 epochs",
 }
 PUB_YLABELS = {

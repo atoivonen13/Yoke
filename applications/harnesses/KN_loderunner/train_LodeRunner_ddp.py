@@ -252,14 +252,15 @@ def main(args, rank, world_size, local_rank, device):
     Ngpus = args.Ngpus
     Knodes = args.Knodes
 
-    # Population. Studies 223 / 224 / 228 - 233 (and their
+    # Population. Studies 223 / 224 / 228 - 234 (and their
     # --config_study replicas) train on the 20-500 Mpc, 25000-object sets with
     # their own object split, made by
     #   make_kn_object_lists.py --prefix kn_lsst_500Mpc_25000 (20000/2500/2500).
     # Set by recipe so the input deck's globs and lists (the 10000 sets) are
     # overridden; every other study keeps the CLI values.
     KN_DATASET = (
-        "500Mpc_25000" if studyIDX in (223, 224, 228, 229, 230, 231, 232, 233)
+        "500Mpc_25000"
+        if studyIDX in (223, 224, 228, 229, 230, 231, 232, 233, 234)
         else KN_DEFAULT_DATASET
     )
     if KN_DATASET != KN_DEFAULT_DATASET:
@@ -873,22 +874,26 @@ def main(args, rank, world_size, local_rank, device):
     # falling at epoch 1000 with no gap. Launch with --cycle_epochs 100 (a 232
     # job took 6-8 min for 20 epochs). keep_every is 15 at 1500 epochs, so
     # sweep 900:1500:30. Read vs 23200.
+    # Study 234: = 229 (PRETRAINED ViT, full scope) on 233's schedule (NTRN_BATCH
+    # 125, 1500 epochs, TERMINAL_STEPS = 187500): the full fine-tune at the
+    # headline exposure, so 234 vs 233 is init alone. Seed replicas only
+    # (make_seed_sweep --configs 234 -> 23400-23404), --cycle_epochs 100 as 233.
     EVENT_TOKENS = False
     EVENT_TOKEN_READOUT = 8
     EVENT_TOKEN_NO_SUMMARY = False
     VIT_RANDOM_INIT = False
     if studyIDX in (
         203, 204, 206, 207, 208, 209, 210, 211, 213, 215, 216, 217, 218, 219, 220,
-        222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233,
+        222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233, 234,
     ):
         EVENT_TOKENS = True
     if studyIDX in (
-        218, 219, 220, 222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233,
+        218, 219, 220, 222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233, 234,
     ):
         EVENT_TOKEN_NO_SUMMARY = True
     if studyIDX in (
         204, 207, 209, 210, 211, 213, 215, 216, 218, 219, 222, 223, 224, 225, 226,
-        228, 229, 232, 233,
+        228, 229, 232, 233, 234,
     ):
         BACKBONE_FINETUNE_SCOPE = "full"
     if studyIDX == 206:
@@ -906,11 +911,12 @@ def main(args, rank, world_size, local_rank, device):
     # ep) gained 0.106; 216 asks whether the schedule is still the lever.
     if studyIDX in (
         208, 209, 210, 211, 212, 213, 215, 216, 217, 218, 219, 220, 222, 223, 224,
-        225, 226, 227, 228, 229, 230, 231, 232, 233,
+        225, 226, 227, 228, 229, 230, 231, 232, 233, 234,
     ):
         total_epochs = {
             216: 500, 222: 1000, 224: 1000, 225: 2000, 226: 2000, 227: 2000,
             228: 1000, 229: 1000, 230: 1000, 231: 1000, 232: 1000, 233: 1500,
+            234: 1500,
         }.get(studyIDX, 300)
         # Guard the CSV row: a stale TERMINAL_STEPS would silently cut the
         # anneal short (or leave it flat past the end).
@@ -1026,7 +1032,7 @@ def main(args, rank, world_size, local_rank, device):
     # 231 (= 212 on the 500Mpc set) stays off with it.
     if studyIDX in (
         211, 212, 213, 216, 217, 218, 219, 220, 222, 223, 224, 225, 226, 227,
-        228, 229, 230, 231, 232, 233,
+        228, 229, 230, 231, 232, 233, 234,
     ):
         REDSHIFT_PIVOT_DIRECT = False
     if rank == 0:
