@@ -41,6 +41,9 @@ the shifted validation points (``calibrate_intervals.fit_scales``, as the eval)
 so coverage stays calibrated. Test is never used for the fit. Output goes to a
 ``_debiased`` dir, so the uncorrected figures are kept for comparison.
 
+``--eval_subdir`` reads another eval dir of each run, e.g. the >= 4 context
+detection subset of eval_min_context_9band.py; the figure dir gets its name.
+
     python plot_seed_configs.py                  # 213 217 211 910 212, seeds 0-4
     python plot_seed_configs.py --center median
     python plot_seed_configs.py --debias val     # -> runs/seed_configs_..._debiased
@@ -210,22 +213,24 @@ def welch_p(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def load_configs(configs: list, labels: list, seeds: list, runs_root: str,
-                 config_run: str) -> list:
+                 config_run: str, eval_subdir: str | None = None) -> list:
     """Evaluated replicas per config. Each config keeps the series slot of its
     position in ``configs``, so leaving one out never repaints the others.
 
     ``config_run``: ``fallback`` uses the original study ``config`` (one run, no
     seed sigma) when no replica is evaluated yet; ``always`` adds it as one more
-    seed; ``never`` uses replicas only.
+    seed; ``never`` uses replicas only. ``eval_subdir``: as ``load_available``.
     """
     out = []
     for slot, (config, label) in enumerate(zip(configs, labels)):
         studies = [config * 100 + s for s in seeds]
         runs = load_available(studies, runs_root,
-                              [f"{label}, seed {s % 100}" for s in studies])
+                              [f"{label}, seed {s % 100}" for s in studies],
+                              eval_subdir)
         n_rep = len(runs)
         if config_run == "always" or (config_run == "fallback" and not runs):
-            runs += load_available([config], runs_root, [f"{label}, study {config}"])
+            runs += load_available([config], runs_root, [f"{label}, study {config}"],
+                                   eval_subdir)
         if not runs:
             print(f"WARNING: config {config}: no evaluated replica or study "
                   f"{config}; left out.")
@@ -905,6 +910,10 @@ def main() -> None:
     p.add_argument("--font_dir", default=DEFAULT_FONT_DIR,
                    help="Extra .otf/.ttf fonts to register (the style's font).")
     p.add_argument("--runs_root", default="runs")
+    p.add_argument("--eval_subdir", default=None,
+                   help="Eval dir under each study_<N>/ (default "
+                   "dense_latetime_eval_9band), e.g. "
+                   "dense_latetime_eval_9band_minctx4.")
     p.add_argument("--outdir", default=None,
                    help="Figure dir (default runs/seed_configs_<configs>).")
     p.add_argument("--formats", nargs="+", default=["pdf", "png"])
@@ -920,7 +929,7 @@ def main() -> None:
     labels = args.labels or [CONFIG_LABELS.get(c, f"Study {c}") for c in args.configs]
 
     cfgs = load_configs(args.configs, labels, args.seeds, args.runs_root,
-                        args.config_run)
+                        args.config_run, args.eval_subdir)
     if not cfgs:
         raise SystemExit("No config has an evaluated replica.")
     if args.debias == "val":
@@ -945,6 +954,8 @@ def main() -> None:
 
     outdir = args.outdir or os.path.join(
         args.runs_root, "seed_configs_" + "_".join(str(c["config"]) for c in cfgs)
+        + (f"_{os.path.basename(args.eval_subdir.rstrip('/'))}"
+           if args.eval_subdir else "")
         + ("_debiased" if args.debias == "val" else ""))
     os.makedirs(outdir, exist_ok=True)
     fmts = tuple(args.formats)

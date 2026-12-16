@@ -1,35 +1,39 @@
-r"""Late-time eval restricted to objects with at least N context detections.
+r"""Late-time scores restricted to objects with at least N context detections.
 
-Runs eval_dense_latetime_9band.py on the subset of the test (and, by default,
-validation) split whose eval context holds at least ``--min_context_detections``
-realistic detections. These are the detections the model actually sees:
-phase (from the first detection) <= the late-time cutoff, inside the trailing
-context window ending at the last of them, after the checkpoint's context cap
-(``eval_object``'s rule, as in plot_run_report.py's context cuts). Upper limits
-never count.
+Subsets a finished late-time eval -- eval_dense_latetime_9band.py (LodeRunner)
+or unet_baseline_9band.py (U-Net, which scores itself) -- to the objects whose
+eval context holds at least ``--min_context_detections`` realistic detections.
+No re-inference: an object's forecast does not depend on which other objects
+are scored, so the saved scored points of the kept objects ARE the eval on the
+subset. CPU only, seconds per study, and every model scored on one population
+gets the same objects (the count is a property of the data).
 
-The checkpoint is the one the study's full eval scored the test set with
-(``signature.ckpt`` in ``runs/study_<N>/dense_latetime_eval_9band/
-eval_meta.json``), so run the normal eval first, or pass ``--ckpt``. There is no
-``--sweep_epochs``: re-selecting the epoch on the subset would make the two
-evals score different models.
+The count is both evals' context rule: realistic detections (upper limits
+dropped) at phase <= the eval's late-time cutoff (from its eval_meta.json; phase
+from the first detection), capped at the most recent ``--max_context_len``. The
+LodeRunner's trailing context window (2 d in the 2xx recipes) ending at the last
+of them already holds every detection at phase <= 2 d, so it cuts nothing.
 
-``--calibrate_on`` picks the split the interval scales are fit on:
+``--calibrate_on`` picks the interval scales:
 
-    subset (default)  the validation objects that pass the same cut, so the
-                      band is calibrated for the population it is scored on;
-    full              the whole validation split, i.e. the full eval's band
-                      (shows whether it still covers 90% of the >= N objects).
+    subset (default)  refit on the validation objects that pass the same cut
+                      (the full eval's calibration_split/ scored points), so
+                      the band is calibrated for the population it is scored on;
+    full              the full eval's scales (shows whether its band still
+                      covers 90% of the >= N objects).
 
-Writes the usual eval outputs (scored CSVs, eval_meta.json, per-object plots)
-to ``runs/study_<N>/dense_latetime_eval_9band_minctx<N>/``, with the filtered
-stem lists next to them. Every other argument goes to the eval unchanged:
+Per study, writes ``runs/study_<N>/dense_latetime_eval_9band_minctx<N>/`` in the
+full eval's layout (scored-point CSVs, calibration_split/,
+interval_calibration.json, eval_meta.json), plus the kept stem lists, so the plot
+scripts read it as an eval (plot_seed_configs.py --eval_subdir):
 
-    python eval_min_context_9band.py --study 23200 \
-        --test_filelist $FL/kn_lsst_500Mpc_25000_test.txt \
-        --calibrate_filelist $FL/kn_lsst_500Mpc_25000_val.txt
-    python eval_min_context_9band.py --study 23200 --min_context_detections 6 ...
+    python eval_min_context_9band.py --studies 2330{0..4} 9110{0..4} 9120{0..4}
+    python eval_min_context_9band.py --studies 23301 --min_context_detections 6
+    python plot_seed_configs.py --configs 233 911 912 \
+        --eval_subdir dense_latetime_eval_9band_minctx4
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -37,116 +41,224 @@ import os
 import sys
 
 import numpy as np
-import torch
+import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import eval_dense_latetime_9band as ev  # noqa: E402
-from plot_pred_diagnostics_9band import load_9band_model  # noqa: E402
+from baseline_extrapolate_9band import (  # noqa: E402
+    BAND_NAMES,
+    dense_depths,
+    report,
+)
+from calibrate_intervals import apply_scales, fit_scales  # noqa: E402
+from eval_dense_latetime_9band import (  # noqa: E402
+    _stem_to_path,
+    read_merged_stream,
+)
+
+EVAL_SUBDIR = "dense_latetime_eval_9band"
+UNIFORM_CSV = "latetime_uniform_scored_points.csv"
+DENSE_CSV = "latetime_scored_points.csv"
+CALIBRATION_JSON = "interval_calibration.json"
+META_JSON = "eval_meta.json"
+CAL_SUBDIR = "calibration_split"
+BAND_INDEX = {n: i for i, n in enumerate(BAND_NAMES)}
 
 
-def context_count(npz_path: str, cutoff_days: float, window_days: float,
-                  max_context_len: int) -> int:
-    """Detections in one object's eval context (cutoff, trailing window, cap)."""
-    t = ev.read_merged_stream(npz_path, drop_upper_limits=True)[0]
+def context_count(npz_path: str, cutoff_days: float, max_context_len: int) -> int:
+    """Detections in one object's eval context (phase <= cutoff, capped)."""
+    t = read_merged_stream(npz_path, drop_upper_limits=True)[0]
     if t.shape[0] == 0:
         return 0
-    t = t[(t - t[0]) <= cutoff_days]
-    # float32 times, as _select_window compares them.
-    t32 = t.astype(np.float32)
-    return min(int(np.sum(t32 >= t32[-1] - window_days)), max_context_len)
+    n = int(np.sum((t - t[0]) <= cutoff_days))
+    return min(n, max_context_len) if max_context_len > 0 else n
 
 
-def filter_split(path: str, out_path: str, real_map: dict, rule: tuple,
-                 n_min: int, label: str) -> None:
-    """Write the stems of ``path`` with >= ``n_min`` context detections."""
-    stems = sorted(ev._read_stems(path))
-    known = [s for s in stems if s in real_map]
-    counts = np.array([context_count(real_map[s], *rule) for s in known])
-    keep = [s for s, c in zip(known, counts) if c >= n_min]
-    with open(out_path, "w") as fh:
-        fh.write("".join(f"{s}\n" for s in keep))
-    print(f"{label}: {len(keep)} of {len(known)} objects have >= {n_min} context "
-          f"detections ({len(stems) - len(known)} listed objects have no "
-          f"realistic file); counts min {counts.min()}, median "
-          f"{np.median(counts):g}, max {counts.max()} -> {out_path}")
-    if not keep:
-        raise ValueError(f"No {label} object passes the cut.")
+class ContextCounts:
+    """Per-object context counts, cached across studies of one population."""
+
+    def __init__(self, max_context_len: int) -> None:
+        """Count with the cap ``max_context_len`` (0 = none)."""
+        self.max_context_len = max_context_len
+        self.maps, self.counts = {}, {}
+
+    def __call__(self, stems: list, realistic_glob: str, cutoff_days: float) -> dict:
+        """Context count of each of ``stems`` in the realistic set."""
+        if realistic_glob not in self.maps:
+            self.maps[realistic_glob] = _stem_to_path(realistic_glob)
+        paths = self.maps[realistic_glob]
+        cache = self.counts.setdefault((realistic_glob, cutoff_days), {})
+        missing = [s for s in stems if s not in cache]
+        for s in missing:
+            if s not in paths:
+                raise FileNotFoundError(f"object {s} has no file in {realistic_glob}")
+            cache[s] = context_count(paths[s], cutoff_days, self.max_context_len)
+        return {s: cache[s] for s in stems}
+
+
+def _cal_dict(df: pd.DataFrame) -> dict:
+    """``calibrate_intervals.fit_scales`` input from a scored-points frame."""
+    ok = np.isfinite(df["true_mag"].to_numpy())
+    return {"band": df["band"].to_numpy(dtype=object)[ok],
+            "med": df["pred_mag"].to_numpy(np.float64)[ok],
+            "low": df["pred_low"].to_numpy(np.float64)[ok],
+            "high": df["pred_high"].to_numpy(np.float64)[ok],
+            "true": df["true_mag"].to_numpy(np.float64)[ok]}
+
+
+def _calibrated(df: pd.DataFrame, scales: dict) -> tuple:
+    """The calibrated band of every point (k = 1 for an unfit band)."""
+    k_lo = df["band"].map(lambda n: scales.get(n, {"k_lo": 1.0})["k_lo"]).to_numpy()
+    k_hi = df["band"].map(lambda n: scales.get(n, {"k_hi": 1.0})["k_hi"]).to_numpy()
+    return apply_scales(df["pred_mag"].to_numpy(), df["pred_low"].to_numpy(),
+                        df["pred_high"].to_numpy(), k_lo, k_hi)
+
+
+def _pts(df: pd.DataFrame) -> dict:
+    """``baseline_extrapolate_9band.report`` input from a scored-points frame."""
+    return {"stem": df["stem"].to_numpy(),
+            "band": df["band"].map(BAND_INDEX).to_numpy(np.int64),
+            "true": df["true_mag"].to_numpy(np.float64)}
+
+
+def _summary(df: pd.DataFrame, scales: dict) -> dict:
+    """Overall uniform RMSE, bias and calibrated coverage."""
+    lo, hi = _calibrated(df, scales)
+    true = df["true_mag"].to_numpy()
+    r = df["pred_mag"].to_numpy() - true
+    ok = np.isfinite(r)
+    hit = (true >= np.minimum(lo, hi)) & (true <= np.maximum(lo, hi))
+    return {"objects": df["stem"].nunique(), "rmse": float(np.sqrt(np.mean(r[ok] ** 2))),
+            "bias": float(np.mean(r[ok])), "cov": float(np.mean(hit[ok]))}
+
+
+def subset_study(study: int, args: argparse.Namespace,
+                 counter: ContextCounts) -> dict | None:
+    """Write one study's subset eval; returns its full / subset summary."""
+    tag = f"{study:03d}"
+    base = os.path.join(args.runs_root, f"study_{tag}", EVAL_SUBDIR)
+    outdir = os.path.join(args.runs_root, f"study_{tag}", args.out_subdir)
+    need = [os.path.join(base, f) for f in (UNIFORM_CSV, META_JSON, CALIBRATION_JSON,
+                                            os.path.join(CAL_SUBDIR, UNIFORM_CSV))]
+    absent = [p for p in need if not os.path.exists(p)]
+    if absent:
+        print(f"skip {study}: no {absent[0]} (run its eval first)")
+        return None
+    with open(os.path.join(base, META_JSON)) as fh:
+        meta = json.load(fh)
+    sig = meta["signature"]
+    cutoff = float(sig.get("late_time_cutoff_days", 2.0))
+    with open(os.path.join(base, CALIBRATION_JSON)) as fh:
+        base_cal = json.load(fh)
+    if base_cal.get("truth", "dense") != "uniform":
+        print(f"NOTE {study}: the full eval's scales were fit on "
+              f"{base_cal.get('truth', 'dense')} truth.")
+
+    frames = {}
+    for split, sub in (("test", ""), ("val", CAL_SUBDIR)):
+        for truth, fname in (("uniform", UNIFORM_CSV), ("dense", DENSE_CSV)):
+            path = os.path.join(base, sub, fname)
+            if os.path.exists(path):
+                frames[split, truth] = pd.read_csv(path)
+    keep = {}
+    for split in ("test", "val"):
+        stems = sorted(frames[split, "uniform"]["stem"].unique())
+        n = counter(stems, sig["realistic_glob"], cutoff)
+        keep[split] = {s for s, c in n.items() if c >= args.min_context_detections}
+        c = np.array(list(n.values()))
+        print(f"{study} {split}: {len(keep[split])} of {len(stems)} objects have "
+              f">= {args.min_context_detections} context detections (counts "
+              f"median {np.median(c):g}, {np.mean(c >= args.min_context_detections):.0%}"
+              " pass)")
+    if not keep["test"] or (args.calibrate_on == "subset" and not keep["val"]):
+        print(f"skip {study}: no object passes the cut")
+        return None
+    sub = {k: df[df["stem"].isin(keep[k[0]])].reset_index(drop=True)
+           for k, df in frames.items()}
+
+    interval = float(base_cal["interval"])
+    if args.calibrate_on == "subset":
+        scales = fit_scales(_cal_dict(sub["val", "uniform"]), interval)
+    else:
+        scales = base_cal["bands"]
+
+    os.makedirs(os.path.join(outdir, CAL_SUBDIR), exist_ok=True)
+    for (split, truth), df in sub.items():
+        if {"pred_low_cal", "pred_high_cal"} <= set(df.columns):
+            df["pred_low_cal"], df["pred_high_cal"] = _calibrated(df, scales)
+            df = df.round({"pred_low_cal": 4, "pred_high_cal": 4})
+        path = os.path.join(outdir, CAL_SUBDIR if split == "val" else "",
+                            UNIFORM_CSV if truth == "uniform" else DENSE_CSV)
+        df.to_csv(path, index=False)
+    for split in ("test", "val"):
+        with open(os.path.join(outdir, f"{split}_minctx"
+                               f"{args.min_context_detections}.txt"), "w") as fh:
+            fh.write("".join(f"{s}\n" for s in sorted(keep[split])))
+    with open(os.path.join(outdir, CALIBRATION_JSON), "w") as fh:
+        json.dump({"interval": interval, "truth": "uniform", "bands": scales,
+                   "calibration_split": None,
+                   "note": f"eval_min_context_9band.py: study {study}, >= "
+                   f"{args.min_context_detections} context detections, "
+                   f"calibrate_on {args.calibrate_on}"}, fh, indent=2)
+    sig = dict(sig, n_stems=len(keep["test"]))
+    sig.pop("stems_sha1", None)
+    meta = dict(meta, signature=sig, subset={
+        "of": os.path.realpath(base),
+        "min_context_detections": args.min_context_detections,
+        "max_context_len": args.max_context_len,
+        "late_time_cutoff_days": cutoff,
+        "calibrate_on": args.calibrate_on,
+        "n_test": len(keep["test"]), "n_val": len(keep["val"])})
+    with open(os.path.join(outdir, META_JSON), "w") as fh:
+        json.dump(meta, fh, indent=2)
+    print(f"Wrote {outdir}")
+
+    if args.verbose:
+        dense = sub.get(("test", "dense"))
+        depths = dense_depths(_pts(dense)) if dense is not None else None
+        uni = sub["test", "uniform"]
+        report(f"study {study}, >= {args.min_context_detections} context "
+               "detections", "uniform", _pts(uni), uni["pred_mag"].to_numpy(),
+               *_calibrated(uni, scales), depths)
+    return {"full": _summary(frames["test", "uniform"], base_cal["bands"]),
+            "subset": _summary(sub["test", "uniform"], scales)}
 
 
 def main() -> None:
-    """Filter the splits by context count, then run the eval on the subset."""
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--study", type=int, required=True)
+    """Subset each study's eval, then print the full-vs-subset table."""
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--studies", type=int, nargs="+", required=True,
+                   help="Evaluated studies (seed replicas: e.g. 2330{0..4}).")
     p.add_argument("--min_context_detections", type=int, default=4)
+    p.add_argument("--max_context_len", type=int, default=12,
+                   help="The evals' context cap (0 = none).")
     p.add_argument("--calibrate_on", choices=("subset", "full"), default="subset")
-    p.add_argument("--ckpt", default=None,
-                   help="Default: the full eval's checkpoint (its eval_meta.json).")
-    p.add_argument("--base_eval_dir", default=None,
-                   help="Full eval's outdir. Default: runs/study_<N>/"
-                   "dense_latetime_eval_9band.")
-    p.add_argument("--outdir", default=None,
-                   help="Default: <base_eval_dir>_minctx<N>.")
-    p.add_argument("--test_filelist",
-                   default=os.path.join(ev.FILELIST_DIR, "kn_rubin_ztf_test.txt"))
-    p.add_argument("--calibrate_filelist",
-                   default=os.path.join(ev.FILELIST_DIR, "kn_rubin_ztf_val.txt"))
-    p.add_argument("--realistic_glob", default=None)
-    p.add_argument("--late_time_cutoff_days", type=float, default=2.0)
-    args, passthrough = p.parse_known_args()
+    p.add_argument("--runs_root", default="runs")
+    p.add_argument("--out_subdir", default=None,
+                   help=f"Default {EVAL_SUBDIR}_minctx<N>.")
+    p.add_argument("--verbose", action="store_true",
+                   help="Per-band uniform table of each subset.")
+    args = p.parse_args()
     if args.min_context_detections < 1:
-        raise ValueError("--min_context_detections must be >= 1.")
-    if any(a.startswith("--sweep_epochs") for a in passthrough):
-        raise ValueError("No --sweep_epochs: the subset eval scores the full "
-                         "eval's checkpoint (or --ckpt).")
+        raise SystemExit("--min_context_detections must be >= 1.")
+    args.out_subdir = (args.out_subdir
+                       or f"{EVAL_SUBDIR}_minctx{args.min_context_detections}")
 
-    tag = ev.study_tag(args.study)
-    base = args.base_eval_dir or f"runs/study_{tag}/dense_latetime_eval_9band"
-    outdir = args.outdir or f"{base}_minctx{args.min_context_detections}"
-    if args.ckpt is None:
-        meta_path = os.path.join(base, ev.EVAL_META_NAME)
-        if not os.path.exists(meta_path):
-            raise FileNotFoundError(f"{meta_path} not found: run the full eval "
-                                    "first, or pass --ckpt.")
-        with open(meta_path) as fh:
-            args.ckpt = json.load(fh)["signature"]["ckpt"]
-    print(f"Checkpoint: {args.ckpt}")
-
-    # The context rule and the realistic set both come from the checkpoint.
-    model, _, _, window_days, max_context_len = load_9band_model(
-        args.ckpt, torch.device("cpu"))
-    if window_days is None:
-        raise ValueError("Needs a time-window checkpoint (context_window_days).")
-    if args.realistic_glob is None:
-        args.realistic_glob = (model.train_data.get("kn_realistic_glob")
-                               or ev.default_kn_glob(model.band_keys, "realistic"))
-    # Run the train-overlap guard on the ORIGINAL lists: the eval looks for the
-    # train list next to the test list, which will be the filtered list in outdir.
-    ev.check_not_train_objects(args, model.train_data)
-    del model
-    print(f"Context rule: phase <= {args.late_time_cutoff_days:g} d, trailing "
-          f"{window_days:g} d window, cap {max_context_len}; realistic set "
-          f"{args.realistic_glob}")
-
-    os.makedirs(outdir, exist_ok=True)
-    real_map = ev._stem_to_path(args.realistic_glob)
-    rule = (args.late_time_cutoff_days, window_days, max_context_len)
-    n_min = args.min_context_detections
-    test_list = os.path.join(outdir, f"test_minctx{n_min}.txt")
-    filter_split(args.test_filelist, test_list, real_map, rule, n_min, "test")
-    cal_list = args.calibrate_filelist
-    if args.calibrate_on == "subset":
-        cal_list = os.path.join(outdir, f"val_minctx{n_min}.txt")
-        filter_split(args.calibrate_filelist, cal_list, real_map, rule, n_min,
-                     "validation")
-
-    sys.argv = [ev.__file__, "--study", str(args.study), "--ckpt", args.ckpt,
-                "--outdir", outdir, "--test_filelist", test_list,
-                "--calibrate_filelist", cal_list,
-                "--realistic_glob", args.realistic_glob,
-                "--late_time_cutoff_days", str(args.late_time_cutoff_days),
-                *passthrough]
-    print("Running: python " + " ".join(sys.argv), flush=True)
-    ev.main()
+    counter = ContextCounts(args.max_context_len)
+    rows = {s: subset_study(s, args, counter) for s in args.studies}
+    print(f"\nUniform truth, all bands: full test set vs >= "
+          f"{args.min_context_detections} context detections (calibration "
+          f"{args.calibrate_on})")
+    print(f"  {'study':>6} {'objs':>6} {'RMSE':>7} {'bias':>7} {'cov':>6}   "
+          f"{'objs':>6} {'RMSE':>7} {'bias':>7} {'cov':>6}")
+    for s, r in rows.items():
+        if r is None:
+            print(f"  {s:>6}  skipped")
+            continue
+        f, m = r["full"], r["subset"]
+        print(f"  {s:>6} {f['objects']:>6} {f['rmse']:>7.4f} {f['bias']:>+7.3f} "
+              f"{f['cov']:>6.3f}   {m['objects']:>6} {m['rmse']:>7.4f} "
+              f"{m['bias']:>+7.3f} {m['cov']:>6.3f}")
 
 
 if __name__ == "__main__":

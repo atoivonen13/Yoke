@@ -480,12 +480,19 @@ def write_tables(seeds: list, refs: list, boot: ObjectBootstrap,
 # ------------------------------------------------------------------------ main
 
 
-def load_available(studies: list, runs_root: str, labels: list) -> list:
-    """``load_run`` each study, skipping (with a warning) any not yet evaluated."""
+def load_available(studies: list, runs_root: str, labels: list,
+                   eval_subdir: str | None = None) -> list:
+    """``load_run`` each study, skipping (with a warning) any not yet evaluated.
+
+    ``eval_subdir`` reads ``study_<N>/<eval_subdir>`` instead of the default
+    eval dir (e.g. an eval_min_context_9band.py subset).
+    """
     out = []
     for s, lab in zip(studies, labels):
+        eval_dir = (os.path.join(runs_root, f"study_{s:03d}", eval_subdir)
+                    if eval_subdir else None)
         try:
-            out.append(load_run(s, runs_root, lab))
+            out.append(load_run(s, runs_root, lab, eval_dir=eval_dir))
         except FileNotFoundError as err:
             print(f"WARNING: skipping study {s}: {err}")
     return out
