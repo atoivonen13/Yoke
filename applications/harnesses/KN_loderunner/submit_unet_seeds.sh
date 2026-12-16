@@ -2,7 +2,9 @@
 # Submit the U-Net baseline seed replicas: study <config><SS> = seed SS, one GPU
 # job each. unet_baseline_9band.py trains, selects on val, calibrates and scores
 # the test set itself (no eval_dense_latetime_9band.py step), writing
-# runs/study_<config><SS>/dense_latetime_eval_9band/ for plot_seed_configs.py.
+# runs/study_<config><SS>/dense_latetime_eval_9band/. The job then runs
+# eval_min_context_9band.py on it: dense_latetime_eval_9band_minctx4/, the
+# >= 4 context detection subset that plot_seed_configs.py reads by default.
 #
 # DATASET picks the population and the config number:
 #   10000         (default) config 910: the 10000 sets, kn_rubin_ztf_* lists;
@@ -68,7 +70,8 @@ case "$DATASET" in
         ;;
 esac
 
-for f in unet_baseline_9band.py baseline_extrapolate_9band.py calibrate_intervals.py; do
+for f in unet_baseline_9band.py baseline_extrapolate_9band.py calibrate_intervals.py \
+         eval_min_context_9band.py eval_dense_latetime_9band.py; do
     if [ ! -f "$f" ]; then
         echo "ERROR: $f not in $(pwd); run from the KN_loderunner dir." >&2
         exit 1
@@ -84,8 +87,9 @@ for s in "${SEEDS[@]}"; do
         continue
     fi
     cmd="unet_baseline_9band.py --study ${study} --seed ${s} --epochs ${EPOCHS} ${DATA_ARGS}"
+    subset="eval_min_context_9band.py --studies ${study}"
     if [ "$DRY_RUN" = 1 ]; then
-        echo "would submit ${study}: python -u ${cmd}"
+        echo "would submit ${study}: python -u ${cmd} && python -u ${subset}"
         n_sub=$((n_sub + 1))
         continue
     fi
@@ -102,7 +106,9 @@ for _ in 1 2 3 4 5 6 7 8; do
     conda deactivate
 done
 conda activate ${CONDA_ENV}
-"\$CONDA_PREFIX/bin/python" -u ${cmd}
+# The subset only after a successful eval (a failed job keeps its exit code).
+"\$CONDA_PREFIX/bin/python" -u ${cmd} && \\
+    "\$CONDA_PREFIX/bin/python" -u ${subset}
 EOF
     n_sub=$((n_sub + 1))
 done

@@ -3,7 +3,9 @@
 # (make_seed_sweep.py), one single-GPU job each. eval_dense_latetime_9band.py
 # sweeps the --sweep_epochs checkpoints on the validation split, keeps the best,
 # calibrates on uniform truth and scores the test set, writing
-# runs/study_<N>/dense_latetime_eval_9band/ for plot_seed_configs.py.
+# runs/study_<N>/dense_latetime_eval_9band/. The job then runs
+# eval_min_context_9band.py on it: dense_latetime_eval_9band_minctx4/, the
+# >= 4 context detection subset that plot_seed_configs.py reads by default.
 #
 # Skips a replica whose training has not reached the last sweep epoch (no val
 # record) or whose eval already exists (FORCE=1 re-runs it).
@@ -34,10 +36,12 @@ DRY_RUN="${DRY_RUN:-0}"
 ARGS=("$@")
 [ ${#ARGS[@]} -eq 0 ] && ARGS=(218 219 220)
 
-if [ ! -f eval_dense_latetime_9band.py ]; then
-    echo "ERROR: eval_dense_latetime_9band.py not in $(pwd); run from the KN_loderunner dir." >&2
-    exit 1
-fi
+for f in eval_dense_latetime_9band.py eval_min_context_9band.py; do
+    if [ ! -f "$f" ]; then
+        echo "ERROR: $f not in $(pwd); run from the KN_loderunner dir." >&2
+        exit 1
+    fi
+done
 
 # Studies to evaluate: a config expands to its seed replicas.
 STUDIES=()
@@ -68,8 +72,9 @@ for study in "${STUDIES[@]}"; do
         cmd="${cmd} --test_filelist ${FILELIST_DIR}/${SPLIT}_test.txt"
         cmd="${cmd} --calibrate_filelist ${FILELIST_DIR}/${SPLIT}_val.txt"
     fi
+    subset="eval_min_context_9band.py --studies ${study}"
     if [ "$DRY_RUN" = 1 ]; then
-        echo "would submit ${study}: python -u ${cmd}"
+        echo "would submit ${study}: python -u ${cmd} && python -u ${subset}"
         n_sub=$((n_sub + 1))
         continue
     fi
@@ -87,7 +92,9 @@ for _ in 1 2 3 4 5 6 7 8; do
 done
 conda activate ${CONDA_ENV}
 export OMP_NUM_THREADS=8
-"\$CONDA_PREFIX/bin/python" -u ${cmd}
+# The subset only after a successful eval (a failed job keeps its exit code).
+"\$CONDA_PREFIX/bin/python" -u ${cmd} && \\
+    "\$CONDA_PREFIX/bin/python" -u ${subset}
 EOF
     n_sub=$((n_sub + 1))
 done

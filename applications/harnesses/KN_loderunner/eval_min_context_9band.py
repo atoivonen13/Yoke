@@ -25,12 +25,16 @@ of them already holds every detection at phase <= 2 d, so it cuts nothing.
 Per study, writes ``runs/study_<N>/dense_latetime_eval_9band_minctx<N>/`` in the
 full eval's layout (scored-point CSVs, calibration_split/,
 interval_calibration.json, eval_meta.json), plus the kept stem lists, so the plot
-scripts read it as an eval (plot_seed_configs.py --eval_subdir):
+scripts read it as an eval.
+
+The >= 4 subset is the STANDARD headline (from study 233 on):
+submit_eval_seeds.sh and submit_unet_seeds.sh run this script after each eval,
+and plot_seed_configs.py reads ``dense_latetime_eval_9band_minctx4`` by default
+(``--eval_subdir dense_latetime_eval_9band`` for the full test set):
 
     python eval_min_context_9band.py --studies 2330{0..4} 9110{0..4} 9120{0..4}
     python eval_min_context_9band.py --studies 23301 --min_context_detections 6
-    python plot_seed_configs.py --configs 233 911 912 \
-        --eval_subdir dense_latetime_eval_9band_minctx4
+    python plot_seed_configs.py --configs 233 911 912
 """
 
 from __future__ import annotations
@@ -199,7 +203,8 @@ def subset_study(study: int, args: argparse.Namespace,
                    "note": f"eval_min_context_9band.py: study {study}, >= "
                    f"{args.min_context_detections} context detections, "
                    f"calibrate_on {args.calibrate_on}"}, fh, indent=2)
-    sig = dict(sig, n_stems=len(keep["test"]))
+    sig = dict(sig, n_stems=len(keep["test"]),
+               min_context_detections=args.min_context_detections)
     sig.pop("stems_sha1", None)
     meta = dict(meta, signature=sig, subset={
         "of": os.path.realpath(base),

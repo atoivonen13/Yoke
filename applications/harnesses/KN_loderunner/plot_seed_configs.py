@@ -41,8 +41,11 @@ the shifted validation points (``calibrate_intervals.fit_scales``, as the eval)
 so coverage stays calibrated. Test is never used for the fit. Output goes to a
 ``_debiased`` dir, so the uncorrected figures are kept for comparison.
 
-``--eval_subdir`` reads another eval dir of each run, e.g. the >= 4 context
-detection subset of eval_min_context_9band.py; the figure dir gets its name.
+Every run is read from its ``dense_latetime_eval_9band_minctx4`` dir, the
+standard headline: the objects with >= 4 context detections
+(eval_min_context_9band.py; the submit scripts write it after each eval, older
+studies need it run once). ``--eval_subdir dense_latetime_eval_9band`` reads
+the full test set instead; a non-standard dir is appended to the figure dir.
 
     python plot_seed_configs.py                  # 213 217 211 910 212, seeds 0-4
     python plot_seed_configs.py --center median
@@ -54,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import textwrap
 import warnings
@@ -110,6 +114,9 @@ from pub_style import (  # noqa: E402
 )
 
 DEFAULT_CONFIGS = (213, 217, 211, 910, 212)
+# The headline eval: objects with >= 4 context detections
+# (eval_min_context_9band.py, run by the submit scripts after each eval).
+STANDARD_EVAL_SUBDIR = "dense_latetime_eval_9band_minctx4"
 # Concise legend / axis names (see STUDY_LOG.md for the full recipes). All
 # LodeRunner configs: event-token ViT recipe, 300 epochs, redshift off.
 CONFIG_LABELS = {
@@ -233,7 +240,9 @@ def load_configs(configs: list, labels: list, seeds: list, runs_root: str,
                                    eval_subdir)
         if not runs:
             print(f"WARNING: config {config}: no evaluated replica or study "
-                  f"{config}; left out.")
+                  f"{config}; left out."
+                  + (" If it is evaluated, run eval_min_context_9band.py on it."
+                     if eval_subdir and "_minctx" in eval_subdir else ""))
             continue
         out.append({"config": config, "label": label, "slot": slot, "runs": runs,
                     "n_rep": n_rep})
@@ -468,8 +477,8 @@ def fig_overview(cfgs: list, ref: dict | None, how: str,
         names.append(f"{ref['label']} ({how})")
     figure_legend(fig, handles, names, len(names), look)
     caption = (
-        f"Late-time forecast error, all bands pooled, on {n_objects(cfgs)} common "
-        "test objects, for each model configuration: "
+        f"Late-time forecast error, all bands pooled, on {objects_text(cfgs)}, "
+        "for each model configuration: "
         + "; ".join(f"({lt}) {OVERVIEW_PANELS[m]}" for lt, m in zip("abc", panels))
         + ". Small markers: individual training seeds; large markers: the "
         f"{how} over seeds with ±1 standard deviation."
@@ -577,9 +586,29 @@ def seed_caption(cfgs: list, how: str) -> str:
             "bars: ±1 standard deviation across seeds; numbers give the same.")
 
 
-def n_objects(cfgs: list) -> int:
-    """Common test objects (every run is restricted to the same set)."""
-    return int(cfgs[0]["runs"][0]["uniform"]["stem"].nunique())
+def min_context(run: dict) -> int | None:
+    """The run's eval_min_context_9band.py cut (None for a full-test-set eval)."""
+    k = run["signature"].get("min_context_detections")
+    if k is None:
+        m = re.search(r"_minctx(\d+)$", os.path.normpath(run["eval_dir"] or ""))
+        k = m and int(m.group(1))
+    return k
+
+
+def objects_text(cfgs: list) -> str:
+    """Caption phrase 'N common test objects [with at least k context ...]'.
+
+    Every run is restricted to the same set; k is the evals' context-detection
+    cut, named when every run has the same one.
+    """
+    n = int(cfgs[0]["runs"][0]["uniform"]["stem"].nunique())
+    cuts = {min_context(r) for c in cfgs for r in c["runs"]}
+    if len(cuts) > 1:
+        print(f"WARNING: the runs mix context-detection cuts {sorted(cuts, key=str)};"
+              " the captions name none.")
+    k = cuts.pop() if len(cuts) == 1 else None
+    return f"{n} common test objects" + (
+        f" with at least {k} context detections" if k else "")
 
 
 def fig_rmse_vs_config(cfgs: list, ref: dict | None, how: str,
@@ -599,8 +628,8 @@ def fig_rmse_vs_config(cfgs: list, ref: dict | None, how: str,
              "the uniformly sampled true light curve")
     caption = (
         f"{PUB_YLABELS[metric].split(' (')[0]} of the late-time forecast against "
-        f"{truth}, all bands pooled, on {n_objects(cfgs)} common test objects, for "
-        f"each model configuration. {seed_caption(cfgs, how)}")
+        f"{truth}, all bands pooled, on {objects_text(cfgs)}, for each model "
+        f"configuration. {seed_caption(cfgs, how)}")
     return fig, caption
 
 
@@ -616,7 +645,7 @@ def fig_rmse_bias_vs_config(cfgs: list, how: str, styled: bool = False) -> tuple
     axes[0].tick_params(axis="x", labelbottom=False)
     caption = (
         "Late-time forecast error against the uniformly sampled true light curve, "
-        f"all bands pooled, on {n_objects(cfgs)} common test objects, for each "
+        f"all bands pooled, on {objects_text(cfgs)}, for each "
         "model configuration: (a) RMSE; (b) mean residual (predicted minus true; "
         f"positive = forecast too faint). {seed_caption(cfgs, how)}")
     return fig, caption
@@ -684,7 +713,7 @@ def fig_bias_cutoff(cfgs: list, how: str, cutoffs: list, keys: list, axis: str,
     caption = (
         "Mean residual (predicted minus true; positive = forecast too faint) of the "
         "late-time forecast against the uniformly sampled true light curve, all "
-        f"bands pooled, on {n_objects(cfgs)} common test objects, for each model "
+        f"bands pooled, on {objects_text(cfgs)}, for each model "
         f"configuration, with the evaluation window cut at a later {what}: {parts}. "
         f"Shared y axis. {seed_caption(cfgs, how)}")
     return fig, caption
@@ -742,7 +771,7 @@ def fig_by_band(cfgs: list, how: str, styled: bool = False) -> tuple:
     figure_legend(fig, handles, labels, min(n, 3), look)
     caption = (
         "Late-time forecast error against the uniformly sampled true light curve "
-        f"per band, on {n_objects(cfgs)} common test objects, for each model "
+        f"per band, on {objects_text(cfgs)}, for each model "
         "configuration: "
         + "; ".join(f"({lt}) {BY_BAND_PANELS[m].format(nominal=nominal)}"
                     for lt, m in zip("abc", rows))
@@ -779,8 +808,8 @@ def fig_vs_lead(cfgs: list, edges: np.ndarray, boot: ObjectBootstrap,
                   "Line = seed center, band = ±1σ across seeds")
     caption = (
         "Late-time forecast RMSE against the uniformly sampled true light curve vs. "
-        f"lead time, per band and pooled ('All bands'), on {n_objects(cfgs)} common "
-        f"test objects. Lines: the {how} over training seeds; shading: ±1 standard "
+        f"lead time, per band and pooled ('All bands'), on {objects_text(cfgs)}. "
+        f"Lines: the {how} over training seeds; shading: ±1 standard "
         "deviation across seeds.")
     return fig, caption
 
@@ -788,8 +817,7 @@ def fig_vs_lead(cfgs: list, edges: np.ndarray, boot: ObjectBootstrap,
 # ---------------------------------------------------------------------- tables
 
 
-def write_tables(cfgs: list, ref: dict | None, how: str, n_obj: int,
-                 outdir: str) -> None:
+def write_tables(cfgs: list, ref: dict | None, how: str, outdir: str) -> None:
     """Per-run CSV, per-config summary CSV + LaTeX, and the printed comparison."""
     runs_rows, summary = [], []
     for c in cfgs:
@@ -845,13 +873,13 @@ def write_tables(cfgs: list, ref: dict | None, how: str, n_obj: int,
     if ref is not None:
         header.append(f"$\\Delta$ RMSE vs {ref['label']}")
     write_tex(os.path.join(outdir, "configs_summary.tex"), header, tex_rows,
-              f"Late-time forecast error, all bands pooled, on {n_obj} common test "
-              f"objects: {how} $\\pm$ standard deviation across training seeds "
+              f"Late-time forecast error, all bands pooled, on {objects_text(cfgs)}: "
+              f"{how} $\\pm$ standard deviation across training seeds "
               "(mag; residual = predicted $-$ true, $+$ = too faint). $\\Delta$ = "
               f"difference of the {how}s $\\pm$ combined standard error, $p$ from "
               "a Welch $t$-test over seeds.")
 
-    print(f"\nAll bands, {n_obj} common objects; {how} ± 1σ across seeds")
+    print(f"\nAll bands, {objects_text(cfgs)}; {how} ± 1σ across seeds")
     print(f"  {'config':<36}{'n':>3}{'uniform RMSE':>18}{'dense RMSE':>18}"
           f"{'bias':>16}{'coverage':>16}" + (f"{'Δ uniform':>20}{'p':>8}"
                                               if ref is not None else ""))
@@ -910,10 +938,10 @@ def main() -> None:
     p.add_argument("--font_dir", default=DEFAULT_FONT_DIR,
                    help="Extra .otf/.ttf fonts to register (the style's font).")
     p.add_argument("--runs_root", default="runs")
-    p.add_argument("--eval_subdir", default=None,
-                   help="Eval dir under each study_<N>/ (default "
-                   "dense_latetime_eval_9band), e.g. "
-                   "dense_latetime_eval_9band_minctx4.")
+    p.add_argument("--eval_subdir", default=STANDARD_EVAL_SUBDIR,
+                   help="Eval dir under each study_<N>/: the >= 4 context "
+                   "detection subset (default) or dense_latetime_eval_9band "
+                   "(full test set).")
     p.add_argument("--outdir", default=None,
                    help="Figure dir (default runs/seed_configs_<configs>).")
     p.add_argument("--formats", nargs="+", default=["pdf", "png"])
@@ -955,7 +983,7 @@ def main() -> None:
     outdir = args.outdir or os.path.join(
         args.runs_root, "seed_configs_" + "_".join(str(c["config"]) for c in cfgs)
         + (f"_{os.path.basename(args.eval_subdir.rstrip('/'))}"
-           if args.eval_subdir else "")
+           if args.eval_subdir != STANDARD_EVAL_SUBDIR else "")
         + ("_debiased" if args.debias == "val" else ""))
     os.makedirs(outdir, exist_ok=True)
     fmts = tuple(args.formats)
@@ -991,7 +1019,7 @@ def main() -> None:
         with open(path, "w") as fh:
             fh.write(caption + "\n")
         print(f"Wrote {path}")
-    write_tables(cfgs, ref, args.center, boot.n_obj, outdir)
+    write_tables(cfgs, ref, args.center, outdir)
 
 
 if __name__ == "__main__":
