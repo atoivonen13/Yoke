@@ -67,7 +67,10 @@ seed noise (~0.05 overall uniform RMSE) is NOT in them. Residual = pred - true,
 so + = forecast too faint.
 
     python plot_run_report.py --study 209
-    python plot_run_report.py --study 209 --label "Fresh backbone" --no_title
+    python plot_run_report.py --study 209 --label "Fresh backbone" --title
+
+The figures carry only the legend on top; ``--title`` adds the run label
+(study, epoch) and the median example's object above it.
 
 ``plot_compare_runs.py`` overlays several runs using the loaders here.
 """
@@ -1227,7 +1230,7 @@ def fig_median_example(run: dict, ex: dict, with_forecast: bool,
     caption = f"{ex['stem']}: {ex['caption']}"
     top_legend(fig, list(handles.values()), list(handles),
                ncol=ncol or len(handles),
-               title=f"{title}\n{caption}" if title else caption)
+               title=f"{title}\n{caption}" if title else None)
     return fig
 
 
@@ -1332,9 +1335,9 @@ def main() -> None:
     p.add_argument("--outdir", default=None,
                    help="Figure dir (default runs/study_NNN/figures).")
     p.add_argument("--formats", nargs="+", default=["pdf", "png"])
-    p.add_argument("--no_title", action="store_true",
-                   help="Omit the run label from the figures (for a paper, "
-                   "where the caption names the run).")
+    p.add_argument("--title", action="store_true",
+                   help="Put the run label (study, epoch) above each figure's "
+                   "legend (default: the legend only).")
     p.add_argument("--example_bands", nargs="+", default=["ztfg", "u", "r"],
                    choices=BAND_NAMES)
     p.add_argument("--example_stems", nargs="+", default=None,
@@ -1388,7 +1391,7 @@ def main() -> None:
     boot = ObjectBootstrap(list(stems), args.n_boot, args.seed)
     boot.attach(run)
     edges = lead_edges([run])
-    title = None if args.no_title else (
+    title = None if not args.title else (
         f"{run['label']} (study {run['study']}"
         + (f", epoch {run['epoch']})" if run["epoch"] is not None else ")"))
     fmts = tuple(args.formats)
