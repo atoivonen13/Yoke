@@ -46,13 +46,18 @@ Figures (PDF + PNG) in ``runs/study_NNN/figures``, drawn in ``--style``
                         cutoff, trailing window, cap). Needs the realistic and
                         uniform npz sets (globs default to the ones the eval
                         recorded in ``eval_meta.json``); skipped if unreadable.
-  8. ``pred_vs_truth_minctxN`` / ``examples_minctxN``  4 and 6 restricted to
-                        the objects with at least N detections in the context
-                        the model saw (``--min_context_detections``, default 4;
-                        0 = skip). The examples are the RMSE-percentile objects
-                        of that subset. The counts are rebuilt from the
-                        realistic npz as for 7; skipped if unreadable.
-  9. ``pred_vs_truth_minspanXh`` / ``examples_minspanXh``  the same, for the
+  8. ``pred_vs_truth_minctxN`` / ``coverage_minctxN`` / ``examples_minctxN``
+                        4, 5 and 6 restricted to the objects with at least N
+                        detections in the context the model saw
+                        (``--min_context_detections``, default 4; 0 = skip). The
+                        examples are the RMSE-percentile objects of that subset.
+                        The counts are rebuilt from the realistic npz as for 7;
+                        skipped if unreadable. The calibrated band uses the
+                        scales eval_min_context_9band.py refit on the subset
+                        (``dense_latetime_eval_9band_minctxN/``, the headline's)
+                        when that exists, else the full eval's (printed).
+  9. ``pred_vs_truth_minspanXh`` / ``coverage_minspanXh`` / ``examples_minspanXh``
+                        the same (full-eval scales), for the
                         objects whose context spans more than X hours from its
                         first to its last detection (``--min_context_span_hours``,
                         default 1; 0 = skip).
@@ -1271,9 +1276,20 @@ def print_summary(run: dict, table: pd.DataFrame) -> None:
         print(f"  {r['group']:>6}" + "".join(f"{r[c]:>14.4f}" for c in cols))
 
 
+def subset_calibration(run: dict, n_min: int) -> dict | None:
+    """Scales eval_min_context_9band.py refit on the >= ``n_min`` subset.
+
+    None if that subset eval is absent or is already the run's eval.
+    """
+    subset_dir = os.path.join(run["run_dir"], f"{EVAL_SUBDIR}_minctx{n_min}")
+    if os.path.realpath(run["eval_dir"]) == os.path.realpath(subset_dir):
+        return None
+    return _load_calibration(os.path.join(subset_dir, CALIBRATION_JSON))
+
+
 def context_subset_figures(run: dict, args: argparse.Namespace, sources: dict,
-                           title: str | None) -> list:
-    """``(name, figure)`` of pred_vs_truth and examples per context cut.
+                           edges: np.ndarray, title: str | None) -> list:
+    """``(name, figure)`` of pred_vs_truth, coverage and examples per context cut.
 
     The cuts: at least ``args.min_context_detections`` detections in the
     context (``*_minctxN``), a context spanning more than
@@ -1296,6 +1312,10 @@ def context_subset_figures(run: dict, args: argparse.Namespace, sources: dict,
                      f"{ctx_cut[2]}, {span_cut[2]}"))
     if not cuts:
         return []
+    refit = subset_calibration(run, n_min) if n_min > 0 else None
+    if n_min > 0 and refit is None:
+        print(f"{run['label']}: no {EVAL_SUBDIR}_minctx{n_min}/ calibration; the "
+              f"minctx{n_min} figures use the full eval's interval scales.")
     stats = context_stats(run, sources)
     if stats is None:
         print(f"{run['label']}: no realistic npz found; skipping the "
@@ -1312,10 +1332,21 @@ def context_subset_figures(run: dict, args: argparse.Namespace, sources: dict,
             continue
         sub = dict(run)  # shallow copy: restrict_to replaces the point tables
         restrict_to(sub, keep)
+        if refit is not None and suffix.startswith(ctx_cut[0]):
+            for key in ("uniform", "dense"):
+                if sub[key] is not None:
+                    _add_intervals(sub[key], refit)
+            sub.update(calibrated=True, interval=refit["interval"])
+        boot = ObjectBootstrap(sorted(set(sub["uniform"]["stem"])
+                                      | (set(sub["dense"]["stem"])
+                                         if sub["dense"] is not None else set())),
+                               args.n_boot, args.seed)
+        boot.attach(sub)
         sub_title = None if title is None else (
             f"{title}; {label} ({len(keep)} of {len(stats)} objects)")
         figs += [
             (f"pred_vs_truth_{suffix}", fig_pred_vs_truth(sub, sub_title)),
+            (f"coverage_{suffix}", fig_coverage(sub, boot, edges, sub_title)),
             (f"examples_{suffix}", fig_examples(
                 sub, args.example_bands, None, sub_title,
                 tuple(args.example_percentiles), sources)),
@@ -1405,7 +1436,7 @@ def main() -> None:
         "max_context_len": args.max_context_len,
     }
     example = median_example(run, args.median_example_stem, sources)
-    subset_figs = context_subset_figures(run, args, sources, title)
+    subset_figs = context_subset_figures(run, args, sources, edges, title)
 
     for name, fig in (
         ("loss", fig_loss(run, title)),
