@@ -132,10 +132,10 @@ CONFIG_LABELS = {
     911: "U-Net",
     231: "Bypass (no transformer)",  # ViT bypassed
     # Exposure checks: 232 = 228 at 2.5x batches/epoch; 912 = 911 at 50 epochs.
-    # 233 / 234 also run 2.5x batches/epoch (left out of the label).
+    # 233 / 234 also run 2.5x batches/epoch, 1500 epochs (left out of the label).
     232: "ViT, fresh weights, 2.5x batches",
-    233: "ViT, fresh weights, 1500 epochs",
-    234: "ViT, full fine-tune, 1500 epochs",
+    233: "ViT, fresh weights",
+    234: "ViT, full fine-tune",
     912: "U-Net, 50 epochs",
 }
 # Two-line tick labels of the publication figure (used while the label is the
@@ -152,8 +152,8 @@ PUB_LABELS = {
     911: "U-Net",
     231: "Bypass\n(no transformer)",
     232: "ViT, fresh weights\n2.5x batches",
-    233: "ViT, fresh weights\n1500 epochs",
-    234: "ViT, full fine-tune\n1500 epochs",
+    233: "ViT\nfresh weights",
+    234: "ViT\nfull fine-tune",
     912: "U-Net\n50 epochs",
 }
 PUB_YLABELS = {
