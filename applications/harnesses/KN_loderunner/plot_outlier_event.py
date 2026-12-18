@@ -24,6 +24,7 @@ Reads the eval outputs and npz sets like ``plot_run_report.py`` (no torch).
 
     python plot_outlier_event.py --study 218
     python plot_outlier_event.py --study 218 --stem lc_03544 --title "Study 218"
+    python plot_outlier_event.py --study 23301 --stem lc_23680 lc_21787 lc_04309
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import os
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 from plot_run_report import (
     BAND_LABELS,
     BAND_NAMES,
@@ -257,12 +259,55 @@ def fig_event_overlay(run: dict, obj: dict, other: tuple,
     return fig
 
 
+def plot_stem(run: dict, stem: str, sources: dict, per_obj: pd.Series,
+              args: argparse.Namespace, outdir: str) -> bool:
+    """Print one object's context report and save its figures; False if skipped."""
+    if stem not in per_obj.index:
+        print(f"skip {stem}: not in study {args.study}'s scored set")
+        return False
+    obj = object_context(run, stem, sources, "cannot draw it")
+    if obj is None:
+        return False
+    ctx = obj["ctx"]
+    real_path = _find_npz(sources["realistic_glob"], stem)
+    other = other_detections(real_path, ctx["t0"], ctx, obj["x_lim"])
+    uls = upper_limits(real_path, ctx["t0"], obj["x_lim"])
+
+    rank = float((per_obj < per_obj[stem]).mean() * 100)
+    fc = obj["forecast"]
+    print(f"\n{stem}: uniform RMSE {per_obj[stem]:.3f} ({rank:.1f}th pct of "
+          f"{len(per_obj)}), bias {fc['r'].mean():+.3f}; {len(ctx['phase'])} context "
+          f"detections of {ctx['n_pre_cutoff']} before the {obj['cutoff']:g} d "
+          f"cutoff, bands {sorted({BAND_NAMES[b] for b in ctx['b']})}")
+    print_context_vs_truth(ctx, obj["truth"])
+    gap = (uls[0] > ctx["phase"][-1]) & (uls[0] <= obj["cutoff"])
+    print(f"\n  realistic upper limits: {len(uls[0])} in the plotted window, "
+          f"{int(gap.sum())} between the last context detection "
+          f"({ctx['phase'][-1]:.2f} d) and the {obj['cutoff']:g} d cutoff "
+          "(known at forecast time, not given to the model)")
+    for p_, v_, b_ in zip(uls[0][gap], uls[1][gap], uls[2][gap]):
+        print(f"  {BAND_NAMES[b_]:>5} {p_:>10.3f}  fainter than {v_:.2f}")
+
+    if args.layout in ("grid", "both"):
+        save(fig_event(run, obj, other, args.title), outdir,
+             f"event_{stem}", tuple(args.formats))
+    if args.layout in ("overlay", "both"):
+        shown = overlay_bands(ctx, other)
+        print(f"\n  overlay bands (with a realistic detection): "
+              f"{[BAND_NAMES[b] for b in shown]}; left out: "
+              f"{[BAND_NAMES[b] for b in range(N_BANDS) if b not in shown]}")
+        save(fig_event_overlay(run, obj, other, args.title),
+             outdir, f"event_{stem}_overlay", tuple(args.formats))
+    return True
+
+
 def main() -> None:
-    """Draw one object's nine-band forecast for the appendix."""
+    """Draw each object's nine-band forecast for the appendix."""
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--study", type=int, default=218)
-    p.add_argument("--stem", default=DEFAULT_STEM)
+    p.add_argument("--stem", nargs="+", default=[DEFAULT_STEM],
+                   help="One or more scored objects (one figure set each).")
     p.add_argument("--runs_root", default="runs")
     p.add_argument("--eval_dir", default=None)
     p.add_argument("--outdir", default=None,
@@ -291,44 +336,13 @@ def main() -> None:
         "window_days": args.context_window_days,
         "max_context_len": args.max_context_len,
     }
-    if args.stem not in set(run["uniform"]["stem"]):
-        raise SystemExit(f"{args.stem} is not in study {args.study}'s scored set")
-    obj = object_context(run, args.stem, sources, "cannot draw it")
-    if obj is None:
-        raise SystemExit(1)
-    ctx = obj["ctx"]
-    real_path = _find_npz(sources["realistic_glob"], args.stem)
-    other = other_detections(real_path, ctx["t0"], ctx, obj["x_lim"])
-    uls = upper_limits(real_path, ctx["t0"], obj["x_lim"])
-
     per_obj = per_object_rmse(run)
-    rank = float((per_obj < per_obj[args.stem]).mean() * 100)
-    fc = obj["forecast"]
-    print(f"\n{args.stem}: uniform RMSE {per_obj[args.stem]:.3f} ({rank:.1f}th pct of "
-          f"{len(per_obj)}), bias {fc['r'].mean():+.3f}; {len(ctx['phase'])} context "
-          f"detections of {ctx['n_pre_cutoff']} before the {obj['cutoff']:g} d "
-          f"cutoff, bands {sorted({BAND_NAMES[b] for b in ctx['b']})}")
-    print_context_vs_truth(ctx, obj["truth"])
-    gap = (uls[0] > ctx["phase"][-1]) & (uls[0] <= obj["cutoff"])
-    print(f"\n  realistic upper limits: {len(uls[0])} in the plotted window, "
-          f"{int(gap.sum())} between the last context detection "
-          f"({ctx['phase'][-1]:.2f} d) and the {obj['cutoff']:g} d cutoff "
-          "(known at forecast time, not given to the model)")
-    for p_, v_, b_ in zip(uls[0][gap], uls[1][gap], uls[2][gap]):
-        print(f"  {BAND_NAMES[b_]:>5} {p_:>10.3f}  fainter than {v_:.2f}")
-
     outdir = args.outdir or os.path.join(run["run_dir"], "figures")
     os.makedirs(outdir, exist_ok=True)
-    if args.layout in ("grid", "both"):
-        save(fig_event(run, obj, other, args.title), outdir,
-             f"event_{args.stem}", tuple(args.formats))
-    if args.layout in ("overlay", "both"):
-        shown = overlay_bands(ctx, other)
-        print(f"\n  overlay bands (with a realistic detection): "
-              f"{[BAND_NAMES[b] for b in shown]}; left out: "
-              f"{[BAND_NAMES[b] for b in range(N_BANDS) if b not in shown]}")
-        save(fig_event_overlay(run, obj, other, args.title),
-             outdir, f"event_{args.stem}_overlay", tuple(args.formats))
+    failed = [stem for stem in args.stem
+              if not plot_stem(run, stem, sources, per_obj, args, outdir)]
+    if failed:
+        raise SystemExit(f"\nnot drawn: {' '.join(failed)}")
 
 
 if __name__ == "__main__":
